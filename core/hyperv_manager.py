@@ -270,10 +270,10 @@ def _vm_record(name: str):
         timeout=60)
 
 
-def _cred_block():
+def _cred_block(user: str = "Administrator"):
     return f"""
 $sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("Administrator", $sp)"""
+$cred = New-Object System.Management.Automation.PSCredential ("{user}", $sp)"""
 
 
 def _vm_has_matching_data_disk(name: str, disk_prefix: str) -> bool:
@@ -499,10 +499,27 @@ def start_vm(name: str, first_boot: bool = False):
     if rec.get("State") == "Running":
         log.info(f"Already running: {name}")
         return
+    # Only answer "Press any key to boot from DVD" while install media is actually
+    # mounted.  Once an install has finished the media is ejected (finalize_install),
+    # so restarting an installed VM can never boot back into Setup and wipe the disk.
+    media = run_ps(f'@(Get-VMDvdDrive -VMName "{name}" | Where-Object {{ $_.Path }}).Count',
+                   return_output=True, timeout=60)
+    install_media_mounted = (media or "0").strip().splitlines()[-1] not in ("0", "")
     log.info(f"Starting: {name}")
     run_ps(f'Start-VM -Name "{name}"', timeout=120)
-    if first_boot:
+    if first_boot and install_media_mounted:
         _send_boot_keypress(name)
+
+
+def finalize_install(vm_name: str):
+    """The OS is installed: eject the Windows ISO and the answer-file ISO from one of OUR VMs."""
+    ownership.assert_vm_allowed(vm_name)
+    rec = _vm_record(vm_name)
+    if not rec or not rec.get("Owned"):
+        raise ownership.OwnershipError(f"VM '{vm_name}' is not owned by this lab; refusing to modify it.")
+    run_ps(f'Get-VMDvdDrive -VMName "{vm_name}" | Where-Object {{ $_.Path }} | Set-VMDvdDrive -Path $null',
+           timeout=120)
+    log.info(f"[MEDIA] Ejected install media from {vm_name}")
 
 
 def start_all_vms(first_boot: bool = True, names=None):
@@ -514,20 +531,56 @@ def start_all_vms(first_boot: bool = True, names=None):
 # PowerShell Direct talks to the guest over VMBus: it needs no network, which is
 # what lets the lab stay on a private switch.
 
-def _direct_script(vm_name: str, command: str) -> str:
+def _direct_script(vm_name: str, command: str, user: str = "Administrator") -> str:
     return f"""
-{_cred_block()}
+{_cred_block(user)}
 Invoke-Command -VMName "{vm_name}" -Credential $cred -ScriptBlock {{
 {command}
 }} -ErrorAction Stop
 """
 
 
+# A domain controller has no local account database: once it is promoted, the
+# built-in Administrator is a DOMAIN account and PowerShell Direct rejects the
+# bare name ("The credential is invalid").  We learn which form a VM needs by
+# trying, and remember it for the rest of the run.
+_DOMAIN_ACCOUNT_VMS: set = set()
+
+
+def _credential_users(vm_name: str) -> list:
+    from config_loader import get_domain_config
+    local = "Administrator"
+    domain = f"{get_domain_config()['netbios']}\\Administrator"
+    return [domain, local] if vm_name in _DOMAIN_ACCOUNT_VMS else [local, domain]
+
+
+def exec_in_vm(vm_name: str, command: str, return_output: bool = False, timeout=None):
+    """
+    Run a script block inside a lab VM over PowerShell Direct - ONE attempt, no
+    retry loop (callers that need to wait for a guest use run_in_vm below).
+    Falls back between the local and domain form of the Administrator account.
+    """
+    ownership.assert_vm_allowed(vm_name)
+    users = _credential_users(vm_name)
+    for i, user in enumerate(users):
+        try:
+            out = run_ps(_direct_script(vm_name, command, user), return_output=return_output, timeout=timeout)
+            if "\\" in user:
+                _DOMAIN_ACCOUNT_VMS.add(vm_name)
+            else:
+                _DOMAIN_ACCOUNT_VMS.discard(vm_name)
+            return out
+        except RuntimeError as e:
+            if "credential is invalid" in str(e).lower() and i < len(users) - 1:
+                log.info(f"[PSdirect] {vm_name}: '{user}' rejected, trying '{users[i + 1]}'")
+                continue
+            raise
+
+
 def run_in_vm(vm_name: str, command: str, retries: int = 12, delay: int = 20):
-    ps = _direct_script(vm_name, command)
     for attempt in range(1, retries + 1):
         try:
-            run_ps(ps); return
+            exec_in_vm(vm_name, command); return
         except Exception as e:
             log.warning(f"[PSdirect {attempt}/{retries}] {vm_name}: {e}")
             time.sleep(delay)
@@ -537,10 +590,9 @@ run_command_in_vm = run_in_vm  # alias
 
 
 def run_in_vm_output(vm_name: str, command: str, retries: int = 12, delay: int = 20) -> str:
-    ps = _direct_script(vm_name, command)
     for attempt in range(1, retries + 1):
         try:
-            return run_ps(ps, return_output=True) or ""
+            return exec_in_vm(vm_name, command, return_output=True) or ""
         except Exception as e:
             log.warning(f"[PSdirect {attempt}/{retries}] {vm_name}: {e}")
             time.sleep(delay)
@@ -557,7 +609,7 @@ def is_windows_installed(vm_name: str) -> bool:
     if not rec or rec.get("State") != "Running":
         return False
     try:
-        out = run_ps(_direct_script(vm_name, "$env:COMPUTERNAME"), return_output=True, timeout=60)
+        out = exec_in_vm(vm_name, "$env:COMPUTERNAME", return_output=True, timeout=60)
         return bool(out) and out.strip().lower() == vm_name.lower()
     except Exception:
         return False
@@ -568,7 +620,7 @@ _BOOT_TIME_PS = "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString
 
 def _guest_boot_time(vm_name: str):
     try:
-        out = run_ps(_direct_script(vm_name, _BOOT_TIME_PS), return_output=True, timeout=60)
+        out = exec_in_vm(vm_name, _BOOT_TIME_PS, return_output=True, timeout=60)
         return out.strip() or None
     except Exception:
         return None
@@ -615,6 +667,7 @@ def wait_for_install(vm_name: str, timeout_minutes: int = 120, poll: int = 30) -
             last = installed
 
         if installed:
+            finalize_install(vm_name)
             return True
         time.sleep(poll)
 
@@ -647,53 +700,48 @@ def wait_for_all_installs(timeout_minutes: int = 120, names=None):
     log.info("[WAIT] All VMs installed")
 
 
-# ── Post-install services ─────────────────────────────────────────────────────
+# ── Post-install validation ───────────────────────────────────────────────────
+# (AD, DHCP and domain join live in domain/ and infrastructure/; they are not
+#  duplicated here.)
 
-def install_active_directory():
-    from config_loader import get_domain_config
-    cfg      = get_domain_config()
-    domain   = cfg["name"]
-    netbios  = cfg["netbios"]
-    safepass = cfg["safe_mode_password"]
-    log.info(f"[AD] Installing Active Directory: {domain}")
-    run_in_vm(DC_VM, f"""
-Install-WindowsFeature AD-Domain-Services -IncludeManagementTools
-Import-Module ADDSDeployment
-$sp = ConvertTo-SecureString "{safepass}" -AsPlainText -Force
-Install-ADDSForest -DomainName "{domain}" -DomainNetbiosName "{netbios}" `
-    -SafeModeAdministratorPassword $sp -InstallDNS -Force:$true -NoRebootOnCompletion:$false
-""")
+_LICENSE_PS = (
+    "$p = Get-CimInstance SoftwareLicensingProduct -Filter \"PartialProductKey IS NOT NULL AND Name LIKE 'Windows%'\" "
+    "| Select-Object -First 1; '{0}|{1}|{2}' -f $p.LicenseStatus, $p.GracePeriodRemaining, $p.Name"
+)
 
 
-def configure_dhcp():
-    from config_loader import get_dhcp_config
-    d = get_dhcp_config()
-    log.info("[DHCP] Configuring DHCP")
-    run_in_vm(DC_VM, f"""
-Install-WindowsFeature DHCP -IncludeManagementTools
-Add-DhcpServerv4Scope -Name "{d.get('scope_name','AcmeBusiness')}" `
-    -StartRange {d.get('start_ip','192.168.4.100')} `
-    -EndRange   {d.get('end_ip','192.168.4.200')} `
-    -SubnetMask {d.get('subnet_mask','255.255.255.0')}
-Set-DhcpServerv4OptionValue -Router {d.get('router','192.168.4.1')} `
-    -DnsServer {d.get('dns_server','192.168.4.3')} `
-    -DnsDomain "{d.get('dns_domain','ad.acme.edu')}"
-""")
+def parse_license(output: str) -> dict:
+    """'1|259200|Windows(R), ServerStandardEval edition' -> {status, grace_minutes, name, ok}.
+    LicenseStatus 1 = licensed (an evaluation inside its period reports 1); anything else
+    (5 = notification mode) means Windows will nag and, for evaluations, shut itself down hourly."""
+    line = (output or "").strip().splitlines()[-1] if (output or "").strip() else ""
+    status, _, rest = line.partition("|")
+    grace, _, name = rest.partition("|")
+    try:
+        status_i, grace_i = int(status), int(grace or 0)
+    except ValueError:
+        return {"status": None, "grace_minutes": None, "name": line, "ok": False}
+    return {"status": status_i, "grace_minutes": grace_i, "name": name.strip(), "ok": status_i == 1}
 
 
-def join_domain():
-    from config_loader import get_domain_config
-    domain = get_domain_config()["name"]
-    log.info(f"[JOIN] Joining {WORKSTATION_VM} to {domain}")
-    run_in_vm(WORKSTATION_VM, f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("{domain}\\Administrator", $sp)
-Add-Computer -DomainName "{domain}" -Credential $cred -Force -Restart
-""")
-    wait_for_install(WORKSTATION_VM)
+def license_state(vm_name: str) -> dict:
+    return parse_license(exec_in_vm(vm_name, _LICENSE_PS, return_output=True, timeout=90))
 
-join_workstation_to_domain = join_domain  # alias
 
+def license_problems(vm_names=None) -> list:
+    """One human-readable line per VM whose Windows license is not in good standing."""
+    problems = []
+    for vm in (vm_names or CORE_VMS):
+        try:
+            s = license_state(vm)
+        except Exception as e:
+            problems.append(f"{vm}: could not read license state ({str(e).strip().splitlines()[-1][:120]})")
+            continue
+        if not s["ok"]:
+            problems.append(f"{vm}: Windows license is NOT in good standing (status {s['status']}, {s['name']}). "
+                            f"An expired evaluation shuts the VM down about every hour. "
+                            f"Use a current evaluation ISO for this OS (see install_media/README.md).")
+    return problems
 
 def verify_environment_post():
     log.info("[VERIFY] Post-install validation")

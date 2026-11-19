@@ -1,5 +1,5 @@
 import time
-from utils.powershell_runner import run_ps
+from core.hyperv_manager import exec_in_vm, reboot_vm
 from config_loader import get_domain_join, get_domain_config, get_dc_name, get_workstation_name, get_admin_password
 
 DC_VM          = get_dc_name()
@@ -7,11 +7,7 @@ WORKSTATION_VM = get_workstation_name()
 ADMIN_PASS     = get_admin_password()
 
 def _run_on_vm(vm_name, ps):
-    return run_ps(f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("Administrator", $sp)
-Invoke-Command -VMName "{vm_name}" -Credential $cred -ScriptBlock {{ {ps} }}
-""", return_output=True)
+    return exec_in_vm(vm_name, ps, return_output=True)
 
 def is_domain_joined(vm_name):
     r=_run_on_vm(vm_name,"(Get-WmiObject Win32_ComputerSystem).PartOfDomain")
@@ -35,20 +31,15 @@ def join_machine(vm_name, domain_name):
 $sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential ("Administrator@{domain_name}", $sp)
 Add-Computer -DomainName "{domain_name}" -Credential $cred -Force -EA Stop
-Restart-Computer -Force
 """)
 
 def wait_for_vm(vm_name, timeout=600):
-    print(f"[JOIN] Waiting for {vm_name} reboot...")
-    start=time.time()
-    while time.time()-start<timeout:
-        try:
-            r=_run_on_vm(vm_name,"hostname")
-            if r: print(f"[JOIN] {vm_name} online."); return True
-        except Exception: pass
-        print(f"[JOIN] Waiting for {vm_name}...")
-        time.sleep(15)
-    raise TimeoutError(f"{vm_name} did not come back online.")
+    # The join takes effect on restart.  Restart from the host (not from inside the
+    # remote session, which the reboot would sever) and wait for the guest to return.
+    print(f"[JOIN] Restarting {vm_name} to finish the join...")
+    reboot_vm(vm_name, timeout_minutes=max(1, timeout // 60))
+    print(f"[JOIN] {vm_name} online.")
+    return True
 
 def move_to_ou(vm_name, target_ou, domain_name):
     ou_parts=target_ou.split("/")

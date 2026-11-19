@@ -16,16 +16,9 @@ def _safe(r: Optional[str]) -> str:
 
 
 def _ps_in_vm(vm: str, cmd: str) -> str:
+    from core.hyperv_manager import exec_in_vm
     try:
-        return run_ps(f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("Administrator", $sp)
-Invoke-Command -VMName "{vm}" -Credential $cred -ErrorAction Stop `
-    -ScriptBlock {{
-$ErrorActionPreference = "Stop"
-{cmd}
-}}
-""", return_output=True) or ""
+        return exec_in_vm(vm, f'$ErrorActionPreference = "Stop"\n{cmd}', return_output=True) or ""
     except Exception:
         return ""
 

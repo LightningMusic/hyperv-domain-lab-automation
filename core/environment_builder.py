@@ -17,6 +17,8 @@ from core.hyperv_manager import (
     start_all_vms,
     wait_for_all_installs,
     verify_environment_post,
+    exec_in_vm,
+    license_problems,
 )
 from core.preflight           import run_preflight
 from core.network_config      import configure_networking, configure_router, verify_router, renew_dhcp
@@ -107,9 +109,18 @@ def apply_policies():
 
 def validate_environment_post():
     verify_environment_post()
+    # The baseline GPO is created AFTER the domain join, so pull it down now.
+    exec_in_vm(WORKSTATION_VM, "gpupdate /force | Out-Null")
+    warnings = []
     if not gpo_applied(WORKSTATION_VM):
-        log.warning("[WARN] GPO not yet applied — may need gpupdate /force on workstation")
-    log.info("[SUCCESS] Environment fully validated ✅")
+        warnings.append("The ACME Baseline Policy GPO is not applied on the workstation yet.")
+    warnings += license_problems()
+    for w in warnings:
+        log.warning(f"[WARN] {w}")
+    if warnings:
+        log.warning(f"[DONE WITH {len(warnings)} WARNING(S)] The lab is built; see the warnings above.")
+    else:
+        log.info("[SUCCESS] Environment fully validated ✅")
 
 
 # ── Main entry point ──────────────────────────────────────────────────────────

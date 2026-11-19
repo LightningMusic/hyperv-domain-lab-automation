@@ -1,15 +1,11 @@
-from utils.powershell_runner import run_ps
+from core.hyperv_manager import exec_in_vm
 from config_loader import get_domain_config, get_dc_name, get_admin_password
 from utils.logger import get_logger
 
 log=get_logger("dns_records"); DC_VM=get_dc_name(); ADMIN_PASS=get_admin_password()
 
 def _run_on_dc(ps):
-    return run_ps(f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("Administrator", $sp)
-Invoke-Command -VMName "{DC_VM}" -Credential $cred -ScriptBlock {{ {ps} }}
-""", return_output=True)
+    return exec_in_vm(DC_VM, ps, return_output=True)
 
 def create_a_record(name,ip,zone):
     _run_on_dc(f'Import-Module DnsServer; if(-not(Get-DnsServerResourceRecord -ZoneName "{zone}" -Name "{name}" -RRType A -EA SilentlyContinue)){{Add-DnsServerResourceRecordA -ZoneName "{zone}" -Name "{name}" -IPv4Address "{ip}"}}')
@@ -33,11 +29,12 @@ def configure_dns_records():
     domain=get_domain_config()["name"]
     log.info(f"\n[DNS-RECORDS] Configuring for {domain}\n")
     rev=create_reverse_lookup_zone("192.168.4")
-    for name,ip in [("AcmeRtr01","192.168.4.1"),("AcmePDC01","192.168.4.3"),
-                    ("AcmePDC02","192.168.4.4"),("AcmeWks1001","192.168.4.100")]:
+    # Static records only for hosts that exist and have fixed addresses.  The workstation
+    # registers itself (dynamic DNS) once joined; AcmePDC02 gets its records when it is built.
+    for name,ip in [("AcmeRtr01","192.168.4.1"),("AcmePDC01","192.168.4.3")]:
         create_a_record(name,ip,domain); create_ptr_record(ip,f"{name}.{domain}.",rev)
-    # CNAME aliases (DNS-records exercise) pointing at hosts that exist in the lab
-    for alias,target in [("dc",f"AcmePDC01.{domain}."),("files",f"AcmePDC02.{domain}.")]:
+    # CNAME alias (DNS-records exercise) pointing at a host that exists in the lab
+    for alias,target in [("dc",f"AcmePDC01.{domain}.")]:
         create_cname_record(alias,target,domain)
     create_mx_record(f"AcmePDC01.{domain}.",domain)
     _run_on_dc("Clear-DnsServerCache -Force")

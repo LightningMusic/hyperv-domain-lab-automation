@@ -1,4 +1,4 @@
-from utils.powershell_runner import run_ps
+from core.hyperv_manager import exec_in_vm
 from config_loader import get_domain_config, get_dc_name, get_admin_password
 from utils.logger import get_logger
 
@@ -8,14 +8,7 @@ ADMIN_PASS = get_admin_password()
 
 
 def _run_on_dc(ps):
-    wrapped = f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("Administrator", $sp)
-Invoke-Command -VMName "{DC_VM}" -Credential $cred -ScriptBlock {{
-{ps}
-}}
-"""
-    return run_ps(wrapped, return_output=True)
+    return exec_in_vm(DC_VM, ps, return_output=True)
 
 
 def install_dns_role():

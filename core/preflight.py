@@ -105,11 +105,14 @@ def check_disk(min_free_gb: int) -> Check:
 
 
 def check_ram(facts, vm_names: list[str], headroom_gb: int) -> Check:
-    need = sum(int(v.get("ram_gb", 2)) for v in get_vms() if v["name"] in vm_names)
+    # A VM that is already running holds its memory, so it is no longer part of "free" RAM
+    # and must not be counted again (this is what makes a resumed build pass).
+    running = {v["Name"] for v in facts.get("vms", []) if v.get("State") == "Running"}
+    need = sum(int(v.get("ram_gb", 2)) for v in get_vms() if v["name"] in vm_names and v["name"] not in running)
     free = float(facts.get("freeMemGB") or 0)
     if free - need < headroom_gb:
         return Check("Free RAM", "FAIL", f"{free:.1f} GB free; lab needs {need} GB + {headroom_gb} GB headroom")
-    return Check("Free RAM", "PASS", f"{free:.1f} GB free; lab needs {need} GB")
+    return Check("Free RAM", "PASS", f"{free:.1f} GB free; still to start: {need} GB")
 
 
 def check_vm_specs() -> list[Check]:

@@ -1,20 +1,12 @@
 from config_loader import get_admin_password, get_dc_name
-from utils.powershell_runner import run_ps
+from core.hyperv_manager import exec_in_vm
 
 DC_VM = get_dc_name()
 ADMIN_PASS = get_admin_password()
 
 
 def _run_on_dc(ps_script, return_output=False):
-    wrapped = f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("Administrator", $sp)
-Invoke-Command -VMName "{DC_VM}" -Credential $cred -ErrorAction Stop -ScriptBlock {{
-$ErrorActionPreference = "Stop"
-{ps_script}
-}}
-"""
-    return run_ps(wrapped, return_output=return_output)
+    return exec_in_vm(DC_VM, f'$ErrorActionPreference = "Stop"\n{ps_script}', return_output=return_output)
 
 def _parse_perm(s):
     identity,access=s.split(":"); return identity.strip(),access.strip()
@@ -60,5 +52,35 @@ $rule=New-Object System.Security.AccessControl.FileSystemAccessRule("{username}"
 $acl.SetAccessRule($rule); Set-Acl "{local_path}" $acl
 """)
 
+_DATA_VOLUME_PS = r"""
+$ErrorActionPreference = 'Stop'
+# E: must be the data volume.  The (now empty) DVD drives from the install can be holding
+# letters, so move any optical drive off E: first.
+Get-CimInstance Win32_Volume -Filter "DriveType = 5" | Where-Object { $_.DriveLetter -eq 'E:' } |
+    ForEach-Object { Set-CimInstance -InputObject $_ -Property @{ DriveLetter = 'Z:' } }
+
+$existing = Get-Volume -DriveLetter E -ErrorAction SilentlyContinue
+if ($existing -and $existing.DriveType -eq 'Fixed' -and $existing.FileSystem -eq 'NTFS') { Write-Output "E: already ready"; return }
+
+$d = Get-Disk | Where-Object { -not $_.IsBoot -and -not $_.IsSystem } | Sort-Object Number | Select-Object -First 1
+if (-not $d) { throw "No data disk found on this server" }
+if ($d.IsOffline)  { Set-Disk -Number $d.Number -IsOffline  $false }
+if ($d.IsReadOnly) { Set-Disk -Number $d.Number -IsReadOnly $false }
+if ($d.PartitionStyle -eq 'RAW') { Initialize-Disk -Number $d.Number -PartitionStyle GPT }
+if (-not (Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Where-Object { $_.Type -eq 'Basic' })) {
+    New-Partition -DiskNumber $d.Number -UseMaximumSize -DriveLetter E | Format-Volume -FileSystem NTFS -NewFileSystemLabel Data -Confirm:$false | Out-Null
+}
+if (-not (Test-Path 'E:\')) { throw "Data volume E: is not available" }
+Write-Output "E: ready (NTFS, Data)"
+"""
+
+
+def ensure_data_volume():
+    """Prepare the DC's first extra disk as E: (NTFS) so the shares have somewhere to live."""
+    print("[SHARE] Preparing data volume E:")
+    _run_on_dc(_DATA_VOLUME_PS)
+
+
 def setup_shares(config):
+    ensure_data_volume()
     create_all_shares(config); create_home_directories(config)
