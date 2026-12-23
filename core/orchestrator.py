@@ -1,6 +1,5 @@
 import json
 import os
-import time
 
 STATE_FILE = "deployment_state.json"
 

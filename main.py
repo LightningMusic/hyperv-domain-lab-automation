@@ -8,6 +8,7 @@ Usage: python main.py [command] [--dry-run] [--yes] [--only router] [--ram-headr
               the switch + router VM + NAT as a smoke test
   status      show this lab's VMs (only objects this tool owns)
   destroy     remove the lab (only objects this tool owns)
+  verify      read-only check of the RUNNING lab against the config; exit 1 on any failure
   rebuild     destroy, then build
   doctor      clear broken VM records left behind by failed builds
   reset       forget the build checkpoint
@@ -16,6 +17,7 @@ With no command, an interactive prompt opens.
 """
 import argparse
 import os
+import sys
 
 from prompt_toolkit import prompt
 
@@ -44,6 +46,12 @@ def cmd_preflight(opts):
 def cmd_build(opts):
     build_lab(only=getattr(opts, "only", None),
               ram_headroom_gb=getattr(opts, "ram_headroom_gb", None))
+
+
+def cmd_verify(opts):
+    print("\n✅ Verify (read-only; checks the running lab against the config)\n")
+    from core.verify import run_verify, print_report
+    return 0 if print_report(run_verify()) else 1
 
 
 def cmd_destroy(opts):
@@ -88,6 +96,7 @@ def cmd_reset(opts):
 DISPATCH = {
     "preflight": cmd_preflight,
     "build":     cmd_build,
+    "verify":    cmd_verify,
     "status":    cmd_status,
     "destroy":   cmd_destroy,
     "rebuild":   cmd_rebuild,
@@ -112,8 +121,8 @@ def main():
 
     # One-shot mode
     if args.command:
-        DISPATCH[args.command](args)
-        return
+        rc = DISPATCH[args.command](args)
+        sys.exit(rc or 0)
 
     # Interactive mode
     print("\n🧠 ACME Lab Interactive Mode")

@@ -1,4 +1,5 @@
 from core.hyperv_manager import exec_in_vm
+from utils.powershell_runner import ps_quote as _ps_quote
 from config_loader import get_gpo_config, get_dc_name, get_domain_config, get_admin_password
 
 DC_VM      = get_dc_name()
@@ -17,10 +18,6 @@ def ensure_gpo(name):
 
 GPO_NAME = "ACME Baseline Policy"
 _SYSTEM_POLICY_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
-
-def _ps_quote(s):
-    """A PowerShell single-quoted literal (embedded quotes doubled)."""
-    return "'" + str(s).replace("'", "''") + "'"
 
 def link_gpo(name):
     target=_domain_dn()

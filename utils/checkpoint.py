@@ -4,7 +4,6 @@ Step-level persistence so a failed deployment can resume where it left off.
 Uses a path relative to this file's location (project-agnostic).
 """
 import json
-import os
 from pathlib import Path
 
 _PROJECT_ROOT    = Path(__file__).resolve().parent.parent

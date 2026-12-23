@@ -270,6 +270,11 @@ def _vm_record(name: str):
         timeout=60)
 
 
+def vm_record(name: str):
+    """{'Name','State','Owned'} for one VM, or None.  `Owned` is computed on the host."""
+    return _vm_record(name)
+
+
 def _cred_block(user: str = "Administrator"):
     return f"""
 $sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
@@ -554,7 +559,7 @@ def _credential_users(vm_name: str) -> list:
     return [domain, local] if vm_name in _DOMAIN_ACCOUNT_VMS else [local, domain]
 
 
-def exec_in_vm(vm_name: str, command: str, return_output: bool = False, timeout=None):
+def exec_in_vm(vm_name: str, command: str, return_output: bool = False, timeout=None, quiet: bool = False):
     """
     Run a script block inside a lab VM over PowerShell Direct - ONE attempt, no
     retry loop (callers that need to wait for a guest use run_in_vm below).
@@ -564,7 +569,8 @@ def exec_in_vm(vm_name: str, command: str, return_output: bool = False, timeout=
     users = _credential_users(vm_name)
     for i, user in enumerate(users):
         try:
-            out = run_ps(_direct_script(vm_name, command, user), return_output=return_output, timeout=timeout)
+            out = run_ps(_direct_script(vm_name, command, user), return_output=return_output,
+                         timeout=timeout, quiet=quiet)
             if "\\" in user:
                 _DOMAIN_ACCOUNT_VMS.add(vm_name)
             else:

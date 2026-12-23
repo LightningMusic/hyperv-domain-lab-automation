@@ -105,25 +105,25 @@ def simulate_raid_disk_failure():
 
     log.info("[SIM] ⚠ Simulating RAID DISK FAILURE on Pool1 ...")
 
-    ps = f"""
+    ps = """
 Import-Module Storage
 
 $pool = Get-StoragePool -FriendlyName "Pool1" -ErrorAction SilentlyContinue
 
-if (-not $pool) {{
+if (-not $pool) {
     Write-Output "Storage pool not found."
     exit
-}}
+}
 
 # Pick one pool member to retire (simulate hardware failure)
 $diskToFail = Get-PhysicalDisk -StoragePool $pool |
-    Where-Object {{ $_.OperationalStatus -eq "OK" }} |
+    Where-Object { $_.OperationalStatus -eq "OK" } |
     Select-Object -First 1
 
-if (-not $diskToFail) {{
+if (-not $diskToFail) {
     Write-Output "No healthy disks found in pool."
     exit
-}}
+}
 
 # Retire the disk (sets it to Retired state — simulates failure)
 Set-PhysicalDisk -UniqueId $diskToFail.UniqueId -Usage Retired

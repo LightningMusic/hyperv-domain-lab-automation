@@ -1,0 +1,2 @@
+# Runtime dependencies. Everything else the tool uses is in the Python standard library.
+prompt_toolkit>=3.0,<4

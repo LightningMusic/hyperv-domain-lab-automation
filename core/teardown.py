@@ -9,7 +9,6 @@ deleted from inside the project folder.
 """
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 
@@ -55,7 +54,7 @@ def print_plan(plan: dict) -> None:
         print(f"    - remove switch    {s}")
     print(f"    - delete folder    {get_lab_root()}  (VM disks, only inside the project)")
     print(f"    - delete generated {get_unattend_dir()}  (answer files)")
-    print(f"    - clear            state/manifest.json and the build checkpoint")
+    print("    - clear            state/manifest.json and the build checkpoint")
     for line in plan["skipped"]:
         print(f"    ! {line}")
     for g in plan["ghosts"]:

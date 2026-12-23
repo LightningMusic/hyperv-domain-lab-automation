@@ -3,7 +3,6 @@ utils/logger.py
 Centralised logging with console colour and file output.
 Log directory is resolved relative to this file so it works from any CWD.
 """
-import os
 import logging
 from pathlib import Path
 

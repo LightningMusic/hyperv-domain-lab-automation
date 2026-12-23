@@ -5,7 +5,6 @@ so the tool works regardless of where it is cloned or what CWD is set to.
 """
 
 import json
-import os
 from pathlib import Path
 
 # Project root = directory containing this file

@@ -2,7 +2,6 @@
 core/environment_builder.py
 Wires every deployment step together.  Called by main.py build command.
 """
-import sys
 import time
 
 from config_loader import (
@@ -22,7 +21,7 @@ from core.hyperv_manager import (
 )
 from core.preflight           import run_preflight
 from core.network_config      import configure_networking, configure_router, verify_router, renew_dhcp
-from core.validators          import vm_exists, domain_exists, dhcp_configured, is_domain_joined, gpo_applied
+from core.validators          import is_domain_joined, gpo_applied
 from domain.ad_installer      import install_active_directory  as ad_install
 from domain.dhcp_config       import configure_dhcp            as dhcp_install
 from domain.ou_manager        import create_organizational_units

@@ -125,9 +125,20 @@ class PowerShellRunner:
 _runner = PowerShellRunner(verbose=True, log_file=_LOG_FILE)
 
 
-def run_ps(command, return_output=False, ignore_stderr=False, timeout=None):
+def run_ps(command, return_output=False, ignore_stderr=False, timeout=None, quiet=False):
+    """quiet=True keeps the command's stdout out of the console and the log."""
     return _runner.run(command, return_output=return_output,
-                       ignore_stderr=ignore_stderr, timeout=timeout)
+                       ignore_stderr=ignore_stderr, timeout=timeout, quiet=quiet)
+
+
+def ps_quote(value) -> str:
+    """A PowerShell single-quoted string literal for `value` (embedded quotes doubled)."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def ps_array(values) -> str:
+    """A PowerShell array literal of single-quoted strings: @('a','b')."""
+    return "@(" + ",".join(ps_quote(v) for v in values) + ")"
 
 
 def run_ps_json(command, timeout=None):
