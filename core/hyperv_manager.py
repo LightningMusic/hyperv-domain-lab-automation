@@ -26,6 +26,7 @@ from config_loader import (
 )
 from core import ownership
 from utils.powershell_runner import run_ps, run_ps_json, ps_quote
+from utils.ps_scripts import render
 from utils.logger import get_logger
 
 log = get_logger("hyperv_manager")
@@ -194,42 +195,14 @@ def generate_unattend_files(only=None):
         log.info(f"Unattend written: {path}")
 
 
-# IMAPI2FS cannot hand a stream to PowerShell directly, so a tiny C# helper
-# copies the image stream to disk.  The ISO carries Joliet names so Windows
-# Setup finds a file called exactly 'autounattend.xml' at the root.
-_BUILD_ISO_PS = r"""
-Add-Type -TypeDefinition @"
-using System;
-using System.IO;
-using System.Runtime.InteropServices.ComTypes;
-public static class AcmeIso {
-    public static void Write(object stream, string path, int blockSize, int totalBlocks) {
-        IStream s = (IStream)stream;
-        byte[] buf = new byte[blockSize];
-        using (FileStream fs = File.Create(path)) {
-            for (int i = 0; i < totalBlocks; i++) {
-                s.Read(buf, blockSize, IntPtr.Zero);
-                fs.Write(buf, 0, blockSize);
-            }
-        }
-    }
-}
-"@
-$fsi = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
-$fsi.VolumeName = "UNATTEND"
-$fsi.FileSystemsToCreate = 3          # ISO9660 + Joliet
-$fsi.Root.AddTree("__STAGE_DIR__", $false)
-$img = $fsi.CreateResultImage()
-[AcmeIso]::Write($img.ImageStream, "__ISO_PATH__", $img.BlockSize, $img.TotalBlocks)
-Write-Output "Unattend ISO built: __ISO_PATH__"
-"""
-
-
+# IMAPI2FS cannot hand a stream to PowerShell directly, so a tiny C# helper copies the image
+# stream to disk (scripts/host/build_unattend_iso.ps1).  The ISO carries Joliet names so
+# Windows Setup finds a file called exactly 'autounattend.xml' at the root.
 def _build_unattend_iso(vm_name: str, iso_out: str):
     stage_dir = os.path.dirname(_unattend_path(vm_name))
     ownership.assert_inside_project(stage_dir)
     ownership.assert_inside_project(iso_out)
-    run_ps(_BUILD_ISO_PS.replace("__STAGE_DIR__", stage_dir).replace("__ISO_PATH__", iso_out), timeout=120)
+    run_ps(render("host/build_unattend_iso", stage_dir=stage_dir, iso_path=iso_out), timeout=120)
 
 
 # ── Lab switch ───────────────────────────────────────────────────────────────
@@ -428,41 +401,14 @@ def create_vm(vm: dict):
         generate_unattend_files()
     _build_unattend_iso(name, iso_out)
 
-    router_nic = ""
-    if role == "router":
-        router_nic = f"""
-$uplink = Get-VMSwitch -Id "{UPLINK_ID}" -ErrorAction Stop
-Add-VMNetworkAdapter -VMName $vmName -Name "Uplink" -SwitchName $uplink.Name
-Set-VMNetworkAdapter -VMName $vmName -Name "Uplink" -DeviceNaming On
-"""
-    tpm = ""
-    if flavor == "client":      # Windows 11 requires Secure Boot + TPM 2.0
-        tpm = """
-Set-VMKeyProtector -VMName $vmName -NewLocalKeyProtector
-Enable-VMTPM -VMName $vmName
-"""
+    # Only the router gets the second (Uplink) NIC; only Windows 11 needs Secure Boot + a TPM 2.0.
+    uplink_nic = render("host/create_vm_uplink_nic", uplink_id=UPLINK_ID) if role == "router" else ""
+    vtpm = render("host/create_vm_vtpm") if flavor == "client" else ""
 
-    ps = f"""
-$vmName  = "{name}"
-$vmPath  = "{vm_path}"
-$vhdPath = "{vhd_path}"
-
-New-VHD -Path $vhdPath -SizeBytes {disk}GB -Dynamic | Out-Null
-New-VM -Name $vmName -MemoryStartupBytes {ram}MB -Generation 2 `
-    -VHDPath $vhdPath -Path $vmPath -SwitchName "{sw}" | Out-Null
-Set-VM -Name $vmName -Notes "{ownership.note('vm')}" -AutomaticCheckpointsEnabled $false
-Set-VMProcessor -VMName $vmName -Count {cpu}
-Rename-VMNetworkAdapter -VMName $vmName -Name "Network Adapter" -NewName "Lab"
-Set-VMNetworkAdapter -VMName $vmName -Name "Lab" -DeviceNaming On
-Enable-VMIntegrationService -VMName $vmName -Name "Guest Service Interface"
-{router_nic}{tpm}
-# Install media first (boot device), answer-file ISO second
-Add-VMDvdDrive -VMName $vmName -Path "{iso}"
-$boot = Get-VMDvdDrive -VMName $vmName | Where-Object {{ $_.Path -ieq "{iso}" }} | Select-Object -First 1
-Set-VMFirmware -VMName $vmName -FirstBootDevice $boot
-Add-VMDvdDrive -VMName $vmName -Path "{iso_out}"
-Write-Output "VM created: $vmName"
-"""
+    ps = render("host/create_vm", name=name, vm_path=vm_path, vhd_path=vhd_path,
+                disk_size=f"{disk}GB", ram=f"{ram}MB", cpu=cpu, switch=sw,
+                notes=ownership.note("vm"), install_iso=iso, unattend_iso=iso_out,
+                uplink_nic=uplink_nic, tpm=vtpm)
     run_ps(ps, timeout=300)
     ownership.record("vm", name, path=vm_path, vhd=vhd_path, role=role)
 
@@ -490,15 +436,7 @@ def _send_boot_keypress(vm_name: str, seconds: int = 20):
     through to the empty disk and never install.  Send Space through the
     Hyper-V keyboard for a few seconds right after power-on.
     """
-    run_ps(f"""
-$vm = Get-CimInstance -Namespace root\\virtualization\\v2 -ClassName Msvm_ComputerSystem -Filter "ElementName='{vm_name}'"
-$kb = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_Keyboard
-$end = (Get-Date).AddSeconds({seconds})
-while ((Get-Date) -lt $end) {{
-    Invoke-CimMethod -InputObject $kb -MethodName TypeKey -Arguments @{{ keyCode = [uint32]32 }} | Out-Null
-    Start-Sleep -Milliseconds 500
-}}
-""", timeout=seconds + 60)
+    run_ps(render("host/boot_keypress", vm_name=vm_name, seconds=seconds), timeout=seconds + 60)
 
 
 def start_vm(name: str, first_boot: bool = False):
@@ -642,12 +580,9 @@ def is_windows_installed(vm_name: str) -> bool:
         return False
 
 
-_BOOT_TIME_PS = "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')"
-
-
 def _guest_boot_time(vm_name: str):
     try:
-        out = exec_in_vm(vm_name, _BOOT_TIME_PS, return_output=True, timeout=60)
+        out = exec_in_vm(vm_name, render("probes/boot_time"), return_output=True, timeout=60)
         return out.strip() or None
     except Exception:
         return None
@@ -731,12 +666,6 @@ def wait_for_all_installs(timeout_minutes: int = 120, names=None):
 # (AD, DHCP and domain join live in domain/ and infrastructure/; they are not
 #  duplicated here.)
 
-_LICENSE_PS = (
-    "$p = Get-CimInstance SoftwareLicensingProduct -Filter \"PartialProductKey IS NOT NULL AND Name LIKE 'Windows%'\" "
-    "| Select-Object -First 1; '{0}|{1}|{2}' -f $p.LicenseStatus, $p.GracePeriodRemaining, $p.Name"
-)
-
-
 def parse_license(output: str) -> dict:
     """'1|259200|Windows(R), ServerStandardEval edition' -> {status, grace_minutes, name, ok}.
     LicenseStatus 1 = licensed (an evaluation inside its period reports 1); anything else
@@ -752,7 +681,7 @@ def parse_license(output: str) -> dict:
 
 
 def license_state(vm_name: str) -> dict:
-    return parse_license(exec_in_vm(vm_name, _LICENSE_PS, return_output=True, timeout=90))
+    return parse_license(exec_in_vm(vm_name, render("probes/license"), return_output=True, timeout=90))
 
 
 def license_problems(vm_names=None) -> list:

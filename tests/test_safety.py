@@ -230,14 +230,12 @@ class DhcpPlanTests(unittest.TestCase):
 
 class RouterScriptTests(unittest.TestCase):
     def test_no_unfilled_placeholders_and_reboot_stage_is_separate(self):
-        import re
-        from core import network_config as nc
-        prep = nc._fill(nc._ROUTER_PREP, gateway="192.168.4.1", prefix="24")
-        self.assertIsNone(re.search(r"__[A-Z]+__", prep))
-        self.assertIsNone(re.search(r"__[A-Z]+__", nc._ROUTER_NAT))
+        from utils.ps_scripts import render
+        prep = render("guest/router_prep", gateway="192.168.4.1", prefix="24")   # raises on any unfilled placeholder
+        nat = render("guest/router_nat")
         self.assertIn("NEEDS_REBOOT", prep)                       # stage 1 reports the need
         self.assertNotIn("Install-RemoteAccess", prep)            # ...and never uses the role itself
-        self.assertIn("Install-RemoteAccess", nc._ROUTER_NAT)     # stage 2 (post-reboot) does
+        self.assertIn("Install-RemoteAccess", nat)                # stage 2 (post-reboot) does
 
 
 class UnattendTests(unittest.TestCase):

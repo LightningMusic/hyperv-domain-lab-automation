@@ -17,6 +17,7 @@ from core import ownership
 from core.preflight import host_facts
 from utils.powershell_runner import run_ps, run_ps_json
 from utils.logger import get_logger
+from utils.ps_scripts import render
 
 log = get_logger("teardown")
 
@@ -175,17 +176,8 @@ def _switch_adoption_facts() -> dict | None:
     ownership.assert_switch_allowed(name)
     q = ownership.ps_switch_owned("$sw")
     vm_owned = ownership.ps_owned("$v")
-    return run_ps_json(f"""
-$sw = Get-VMSwitch -Name "{name}" -ErrorAction SilentlyContinue
-if ($sw) {{
-    $names = @(Get-VMNetworkAdapter -All -ErrorAction SilentlyContinue |
-        Where-Object {{ -not $_.IsManagementOs -and $_.SwitchName -eq "{name}" -and $_.VMName }} |
-        ForEach-Object {{ $_.VMName }} | Sort-Object -Unique)
-    $rows = @(foreach ($n in $names) {{ $v = Get-VM -Name $n -ErrorAction SilentlyContinue
-        [pscustomobject]@{{ Name = $n; Owned = [bool]($v -and {vm_owned}) }} }})
-    [pscustomobject]@{{ Id = "$($sw.Id)"; Type = "$($sw.SwitchType)"; Owned = {q}; Vms = $rows }}
-}}
-""", timeout=90)
+    return run_ps_json(render("host/switch_adoption_facts", switch_name=name, vm_owned=vm_owned, switch_owned=q),
+                       timeout=90)
 
 
 def adopt_untagged_switch(assume_yes: bool = False, input_fn=input) -> bool:
@@ -235,18 +227,7 @@ def remove_ghost_records(assume_yes: bool = False, input_fn=input) -> list[str]:
         return []
     for g in ghosts:
         ownership.assert_vm_allowed(g)
-        run_ps(f"""
-$ns  = 'root\\virtualization\\v2'
-$svc = Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemManagementService
-$vm  = Get-CimInstance -Namespace $ns -ClassName Msvm_ComputerSystem -Filter "ElementName='{g}' AND Caption='Virtual Machine' AND HealthState=25"
-if (-not $vm) {{ Write-Output "not a ghost: {g}"; exit }}
-$r = Invoke-CimMethod -InputObject $svc -MethodName DestroySystem -Arguments @{{ AffectedSystem = $vm }}
-if ($r.ReturnValue -eq 4096) {{
-    do {{ Start-Sleep -Milliseconds 500; $job = Get-CimInstance -InputObject $r.Job }} while ($job.JobState -in 2,3,4)
-    if ($job.JobState -ne 7) {{ throw "DestroySystem failed: $($job.ErrorDescription)" }}
-}}
-Write-Output "cleared: {g}"
-""", timeout=180)
+        run_ps(render("host/remove_ghost_vm", vm_name=g), timeout=180)
         log.info(f"[DOCTOR] Cleared broken VM record {g}")
     print()
     return ghosts

@@ -19,6 +19,7 @@ from config_loader import (
 import config_loader as cl
 from core import ownership
 from utils.powershell_runner import run_ps_json
+from utils.ps_scripts import render
 from utils.logger import get_logger
 
 log = get_logger("preflight")
@@ -35,30 +36,6 @@ class Check:
     detail: str = ""
 
 
-_HOST_FACTS_PS = r"""
-$vms = @(Get-VM -ErrorAction SilentlyContinue | ForEach-Object {
-    [pscustomobject]@{ Name = $_.Name; State = "$($_.State)"; Owned = __OWNED__ } })
-$registered = @(Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ComputerSystem `
-    -Filter "Caption='Virtual Machine'" -ErrorAction SilentlyContinue | ForEach-Object {
-    [pscustomobject]@{ Name = $_.ElementName; Health = [int]$_.HealthState } })
-$switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | ForEach-Object {
-    [pscustomobject]@{ Name = $_.Name; Id = "$($_.Id)"; Type = "$($_.SwitchType)"; Owned = __SWITCH_OWNED__ } })
-$ips  = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
-$nats = @(Get-NetNat -ErrorAction SilentlyContinue | ForEach-Object { $_.InternalIPInterfaceAddressPrefix })
-$os   = Get-CimInstance Win32_OperatingSystem
-[pscustomobject]@{
-    vmms       = "$((Get-Service vmms -ErrorAction SilentlyContinue).Status)"
-    freeMemGB  = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
-    vms        = $vms
-    registered = $registered
-    switches   = $switches
-    ips        = $ips
-    nats       = $nats
-}
-"""
-
-
 def _as_list(v) -> list:
     if v is None:
         return []
@@ -71,8 +48,7 @@ def host_facts() -> dict:
     Privacy: the Notes of VMs/switches are NOT read back; only an 'Owned'
     yes/no computed on the host, so other labs' notes never enter our logs.
     """
-    script = _HOST_FACTS_PS.replace("__SWITCH_OWNED__", ownership.ps_switch_owned()) \
-                           .replace("__OWNED__", ownership.ps_owned())
+    script = render("host/host_facts", owned=ownership.ps_owned(), switch_owned=ownership.ps_switch_owned())
     facts = run_ps_json(script, timeout=120) or {}
     for key in ("vms", "registered", "switches", "ips", "nats"):
         facts[key] = _as_list(facts.get(key))

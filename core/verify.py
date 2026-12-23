@@ -23,6 +23,7 @@ from infrastructure.gpo_manager import GPO_NAME
 from infrastructure.shares import _to_local_home_path
 from utils.logger import get_logger
 from utils.powershell_runner import ps_array, ps_quote
+from utils.ps_scripts import render
 
 log = get_logger("verify")
 
@@ -149,121 +150,26 @@ class Expectations:
         )
 
 
-# ── Probes (PowerShell run inside a guest; read-only) ────────────────────────
-
-ROUTER_PROBE = r"""
-$nat = (netsh routing ip nat show interface 2>&1 | Out-String)
-"remoteaccess=" + (Get-Service RemoteAccess -ErrorAction SilentlyContinue).Status
-"nat_uplink=" + [bool]($nat -match 'Uplink')
-"nat_lab=" + [bool]($nat -match 'Lab')
-"lab_ip=" + ((Get-NetIPAddress -InterfaceAlias Lab -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress -join ',')
-"uplink_ip=" + ((Get-NetIPAddress -InterfaceAlias Uplink -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress -join ',')
-"internet=" + [bool](Test-Connection 1.1.1.1 -Count 2 -Quiet -ErrorAction SilentlyContinue)
-"""
-
-DC_CORE_PROBE = r"""
-foreach ($n in 'NTDS','DNS','DHCPServer','ADWS','Netlogon','KDC') { "svc_$n=" + (Get-Service $n -ErrorAction SilentlyContinue).Status }
-$d = Get-ADDomain
-"domain=" + $d.DNSRoot
-"netbios=" + $d.NetBIOSName
-"role=" + (Get-CimInstance Win32_ComputerSystem).DomainRole
-$p = Get-ADDefaultDomainPasswordPolicy
-"minlen=" + $p.MinPasswordLength
-"maxage_days=" + [int]$p.MaxPasswordAge.TotalDays
-"complexity=" + $p.ComplexityEnabled
-"lockout_threshold=" + $p.LockoutThreshold
-"lockout_duration_min=" + [int]$p.LockoutDuration.TotalMinutes
-"lockout_window_min=" + [int]$p.LockoutObservationWindow.TotalMinutes
-"""
-
-DC_DIRECTORY_PROBE = r"""
-Get-ADOrganizationalUnit -Filter * | ForEach-Object { "ou|" + $_.DistinguishedName }
-foreach ($n in __USERS__) {
-    $u = Get-ADUser -Filter "SamAccountName -eq '$n'" -ErrorAction SilentlyContinue
-    if ($u) { "user|$n|$($u.Enabled)|$($u.DistinguishedName)" } else { "user|$n|MISSING|" }
-}
-foreach ($n in __COMPUTERS__) {
-    $c = Get-ADComputer -Filter "Name -eq '$n'" -ErrorAction SilentlyContinue
-    if ($c) { "computer|$n|$($c.DistinguishedName)" } else { "computer|$n|MISSING" }
-}
-"""
-
-DC_SERVICES_PROBE = r"""
-Import-Module DnsServer
-foreach ($z in __ZONES__) { "zone|$z|" + [bool](Get-DnsServerZone -Name $z -ErrorAction SilentlyContinue) }
-foreach ($h in __RECORD_HOSTS__) {
-    $rec = Get-DnsServerResourceRecord -ZoneName __DOMAIN__ -Name $h -RRType A -ErrorAction SilentlyContinue
-    "rec|$h|" + (($rec.RecordData.IPv4Address | ForEach-Object { $_.IPAddressToString }) -join ',')
-}
-"forwarders=" + (((Get-DnsServerForwarder).IPAddress | ForEach-Object { $_.IPAddressToString }) -join ',')
-
-$s = Get-DhcpServerv4Scope -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq __SCOPE_NAME__ }
-if ($s) {
-    "scope|$($s.Name)|$($s.StartRange)|$($s.EndRange)|$($s.State)"
-    $id = $s.ScopeId
-    "opt3=" + ((Get-DhcpServerv4OptionValue -ScopeId $id -OptionId 3 -ErrorAction SilentlyContinue).Value -join ',')
-    "opt6=" + ((Get-DhcpServerv4OptionValue -ScopeId $id -OptionId 6 -ErrorAction SilentlyContinue).Value -join ',')
-    "opt15=" + ((Get-DhcpServerv4OptionValue -ScopeId $id -OptionId 15 -ErrorAction SilentlyContinue).Value -join ',')
-    foreach ($r in Get-DhcpServerv4Reservation -ScopeId $id -ErrorAction SilentlyContinue) { "reservation|$($r.IPAddress)|$($r.ClientId)|$($r.Name)" }
-} else { "scope|MISSING" }
-"dhcp_authorized=" + [bool](Get-DhcpServerInDC -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress.IPAddressToString -eq __DC_IP__ })
-
-foreach ($n in __SHARES__) {
-    $x = Get-SmbShare -Name $n -ErrorAction SilentlyContinue
-    "share|$n|" + $x.Path + "|" + [bool]($x -and (Test-Path -LiteralPath $x.Path))
-}
-foreach ($p in __HOMES__) { "home|$p|" + [bool](Test-Path -LiteralPath $p) }
-$v = Get-Volume -DriveLetter E -ErrorAction SilentlyContinue
-"data_volume=" + $v.DriveType + "/" + $v.FileSystem
-
-Import-Module GroupPolicy
-$g = Get-GPO -Name __GPO__ -ErrorAction SilentlyContinue
-"gpo_exists=" + [bool]$g
-"gpo_linked=" + [bool]((Get-GPInheritance -Target __DOMAIN_DN__).GpoLinks | Where-Object { $_.DisplayName -eq __GPO__ -and $_.Enabled })
-foreach ($v in Get-GPRegistryValue -Name __GPO__ -Key 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue) { "gpoval|$($v.ValueName)|$($v.Value)" }
-"""
-
-WORKSTATION_PROBE = r"""
-$c = Get-CimInstance Win32_ComputerSystem
-"domain=" + $c.Domain
-"joined=" + $c.PartOfDomain
-"secure_channel=" + (Test-ComputerSecureChannel -ErrorAction SilentlyContinue)
-$i = Get-NetIPConfiguration -InterfaceAlias Lab -ErrorAction SilentlyContinue
-"ip=" + $i.IPv4Address.IPAddress
-"gateway=" + $i.IPv4DefaultGateway.NextHop
-"dns=" + ($i.DNSServer.ServerAddresses -join ',')
-"dhcp=" + (Get-NetIPInterface -InterfaceAlias Lab -AddressFamily IPv4 -ErrorAction SilentlyContinue).Dhcp
-$t = Test-NetConnection 1.1.1.1 -Port 443 -TraceRoute -Hops 3 -WarningAction SilentlyContinue
-"tcp443=" + $t.TcpTestSucceeded
-"first_hop=" + ($t.TraceRoute | Select-Object -First 1)
-"resolves=" + [bool](Resolve-DnsName microsoft.com -Type A -ErrorAction SilentlyContinue)
-"gpo_applied=" + [bool]((gpresult /r /scope computer | Out-String) -match __GPO_RE__)
-"""
-
-
-def render(script: str, **tokens) -> str:
-    """Fill __TOKEN__ placeholders (values are already PowerShell literals)."""
-    for k, v in tokens.items():
-        script = script.replace(f"__{k.upper()}__", v)
-    return script
-
+# ── Probes (PowerShell run inside a guest; read-only) ───────────────────────────────────
+# The scripts live in scripts/probes/*.ps1 (see utils/ps_scripts.py); a test asserts
+# that nothing under scripts/probes/ contains a state-changing cmdlet.
 
 def build_probes(exp: Expectations) -> dict:
     """The exact scripts run on each VM, rendered from the expectations."""
     return {
-        "router": ROUTER_PROBE,
-        "dc_core": DC_CORE_PROBE,
+        "router": render("probes/router"),
+        "dc_core": render("probes/dc_core"),
         "dc_directory": render(
-            DC_DIRECTORY_PROBE,
+            "probes/dc_directory",
             users=ps_array(u[0] for u in exp.users), computers=ps_array([exp.ws_vm])),
         "dc_services": render(
-            DC_SERVICES_PROBE,
+            "probes/dc_services",
             zones=ps_array([exp.domain, exp.reverse_zone]),
             record_hosts=ps_array(exp.dns_records), domain=ps_quote(exp.domain),
             scope_name=ps_quote(exp.scope["name"]), dc_ip=ps_quote(exp.dc_ip),
             shares=ps_array(n for n, _ in exp.shares), homes=ps_array(exp.home_paths),
             gpo=ps_quote(exp.gpo_name), domain_dn=ps_quote(exp.domain_dn)),
-        "workstation": render(WORKSTATION_PROBE, gpo_re=ps_quote(re.escape(exp.gpo_name))),
+        "workstation": render("probes/workstation", gpo_re=ps_quote(re.escape(exp.gpo_name))),
     }
 
 

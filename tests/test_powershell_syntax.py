@@ -1,15 +1,15 @@
 """
-Syntax-check the PowerShell this tool sends into guests, using PowerShell's own parser.
-Nothing is executed and no VM is needed; a typo that would otherwise only surface in the
-middle of a build (or a verify) fails here instead.  Windows only (skipped elsewhere).
+Syntax-check the PowerShell this tool sends to the host and into guests, using PowerShell's
+own parser.  Nothing is executed and no VM is needed; a typo that would otherwise only
+surface in the middle of a build (or a verify) fails here instead.  Windows only.
 """
 import os
 import subprocess
 import sys
 import unittest
 
-from core import network_config as nc
 from core import verify as v
+from utils import ps_scripts
 from utils.powershell_runner import child_env
 
 _PARSE = (
@@ -36,21 +36,16 @@ class PowerShellSyntaxTests(unittest.TestCase):
         self.assertTrue(syntax_errors('if ($x { "missing paren" '))
         self.assertEqual(syntax_errors('if ($x) { "fine" }'), [])
 
-    def test_every_verify_probe_parses(self):
+    def test_every_script_file_parses(self):
+        # placeholders get a dummy value: this checks structure, not the values
+        for name in ps_scripts.all_scripts():
+            text = ps_scripts.load(name)
+            dummy = ps_scripts._TOKEN.sub("1", text)
+            self.assertEqual(syntax_errors(dummy), [], f"scripts/{name}.ps1")
+
+    def test_every_verify_probe_parses_with_real_values(self):
         for name, script in v.build_probes(v.Expectations.from_config()).items():
             self.assertEqual(syntax_errors(script), [], f"verify probe '{name}'")
-
-    def test_network_scripts_parse(self):
-        scripts = {
-            "router prep": nc._fill(nc._ROUTER_PREP, gateway="192.168.4.1", prefix="24"),
-            "router nat": nc._ROUTER_NAT,
-            "router verify": nc._VERIFY_ROUTER,
-            "dc network": nc._fill(nc._DC, ip="192.168.4.3", gateway="192.168.4.1", prefix="24"),
-            "client": nc._CLIENT,
-            "renew": nc._RENEW,
-        }
-        for name, script in scripts.items():
-            self.assertEqual(syntax_errors(script), [], f"network script '{name}'")
 
 
 if __name__ == "__main__":

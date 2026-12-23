@@ -135,8 +135,10 @@ python -m unittest discover -s tests -t . -v
 
 The tests are **offline** (no Hyper-V, no VMs): containment and ownership rules, teardown planning,
 preflight checks, the unattend XML, credential fallback, DHCP/DN logic, and the `verify` evaluators
-against canned guest output (with a mutation test for each kind of drift). Every PowerShell script the
-tool sends into a guest is also syntax-checked with PowerShell's own parser. GitHub Actions runs lint and
+against canned guest output (with a mutation test for each kind of drift). Every `.ps1` in `scripts/` is
+syntax-checked with PowerShell's own parser, must carry a header saying where it runs, may not embed a
+password, and the read-only probes may not contain a state-changing cmdlet; the script loader fails loudly
+on a missing or misspelled placeholder. GitHub Actions runs lint and
 the tests on every push and pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)). The live
 build and `verify` are run by hand on a Hyper-V host.
 
@@ -154,9 +156,14 @@ core/
   environment_builder.py   the build pipeline
   verify.py                `verify`: probes + evaluators
   teardown.py              `destroy` and `doctor`
+  credentials.py           per-build generated passwords (.secrets/, never in git)
 domain/                    AD install, DHCP, DNS records, OUs, users, DN helpers
 infrastructure/            domain join, shares, baseline GPO (+ storage/failure-simulator code, not yet wired)
-utils/                     PowerShell runner (secret masking, timeouts), logging, checkpoint
+scripts/                   the PowerShell, as real .ps1 files:
+  host/                      runs on the Hyper-V host (create VMs, host facts, ISO builder ...)
+  guest/                     runs inside a lab VM and changes it (router, DC and client networking, data volume)
+  probes/                    runs inside a lab VM for `verify`; read-only (a test enforces it)
+utils/                     PowerShell runner (secret masking, timeouts), script loader, logging, checkpoint
 tests/                     offline unit tests
 install_media/             put the evaluation ISOs here (gitignored)
 ```
