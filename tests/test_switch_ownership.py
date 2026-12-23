@@ -118,8 +118,8 @@ class AdoptionPlanTests(unittest.TestCase):
             "already ours": (info(Owned=True), "already owned"),
             "not private": (info(Type="Internal"), "not the Private"),
             "nothing attached": (info(Vms=[]), "no evidence"),
-            "foreign vm attached": (info(Vms=[{"Name": "AcmeRtr01", "Owned": True}, {"Name": "CcdcLab-DC", "Owned": False}]),
-                                    "CcdcLab-DC"),
+            "foreign vm attached": (info(Vms=[{"Name": "AcmeRtr01", "Owned": True}, {"Name": "OtherLab-DC", "Owned": False}]),
+                                    "OtherLab-DC"),
         }
         for label, (data, text) in cases.items():
             ok, why = teardown.plan_switch_adoption(data)
@@ -151,7 +151,7 @@ class AdoptFlowTests(unittest.TestCase):
         self.assertTrue(done)
 
     def test_refused_plan_never_touches_anything(self):
-        done, calls, rec = self.run_adopt(info(Vms=[{"Name": "CcdcLab-DC", "Owned": False}]), assume_yes=True)
+        done, calls, rec = self.run_adopt(info(Vms=[{"Name": "OtherLab-DC", "Owned": False}]), assume_yes=True)
         self.assertEqual((done, calls, rec), (False, [], {}))
 
     def test_single_vm_object_from_json_is_handled(self):

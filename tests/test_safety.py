@@ -57,7 +57,7 @@ class OwnershipTests(unittest.TestCase):
     def test_only_configured_names_are_allowed(self):
         for name in ownership.lab_vm_names():
             ownership.assert_vm_allowed(name)
-        for foreign in ("CcdcLab-DC", "SomeoneElsesVM", ""):
+        for foreign in ("OtherLab-DC", "SomeoneElsesVM", ""):
             with self.assertRaises(ownership.OwnershipError):
                 ownership.assert_vm_allowed(foreign)
         with self.assertRaises(ownership.OwnershipError):
@@ -134,7 +134,7 @@ class CredentialFallbackTests(unittest.TestCase):
         import unittest.mock as m
         with m.patch.object(self.hv, "run_ps") as rp:
             with self.assertRaises(ownership.OwnershipError):
-                self.hv.exec_in_vm("CcdcLab-DC", "x")
+                self.hv.exec_in_vm("OtherLab-DC", "x")
             rp.assert_not_called()
 
     def test_no_module_carries_its_own_hardcoded_credential_wrapper(self):
@@ -334,14 +334,14 @@ class TeardownPlanTests(unittest.TestCase):
         facts = _facts(
             vms=[{"Name": "AcmeRtr01", "State": "Off", "Owned": True},     # ours
                  {"Name": "AcmePDC01", "State": "Off", "Owned": False},                       # same name, NOT ours
-                 {"Name": "CcdcLab-DC", "State": "Off", "Owned": False}],                     # unrelated lab
+                 {"Name": "OtherLab-DC", "State": "Off", "Owned": False}],                     # unrelated lab
             switches=[{"Name": cl.get_internal_switch(), "Id": "a", "Type": "Private", "Owned": True}],
         )
         plan = teardown.build_plan(facts)
         self.assertEqual(plan["vms"], ["AcmeRtr01"])
         self.assertEqual(plan["switches"], [cl.get_internal_switch()])
         self.assertTrue(any("AcmePDC01" in s for s in plan["skipped"]))
-        self.assertFalse(any("Ccdc" in s for s in plan["skipped"] + plan["vms"]))
+        self.assertFalse(any("OtherLab" in s for s in plan["skipped"] + plan["vms"]))
 
     def test_foreign_switch_is_never_planned(self):
         facts = _facts(switches=[{"Name": cl.get_internal_switch(), "Id": "a", "Type": "Internal", "Owned": False}])
