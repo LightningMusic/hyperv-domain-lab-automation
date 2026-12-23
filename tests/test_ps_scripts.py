@@ -36,7 +36,7 @@ class LoaderTests(unittest.TestCase):
 
     def test_substitutes_every_placeholder(self):
         self.write("a", "Write-Output '__ONE__ and __TWO__ and __ONE__'")
-        self.assertEqual(ps.render("a", one="1", two="2"), "Write-Output '1 and 2 and 1'")
+        self.assertEqual(ps.render("a", one="1", two="2").rstrip(), "Write-Output '1 and 2 and 1'")
 
     def test_a_missing_value_is_an_error(self):
         self.write("a", "__ONE__ __TWO__")
@@ -55,15 +55,21 @@ class LoaderTests(unittest.TestCase):
 
     def test_longer_placeholder_names_are_not_confused_with_shorter_ones(self):
         self.write("a", "__DOMAIN__ / __DOMAIN_DN__")
-        self.assertEqual(ps.render("a", domain="d", domain_dn="dn"), "d / dn")
+        self.assertEqual(ps.render("a", domain="d", domain_dn="dn").rstrip(), "d / dn")
 
     def test_values_are_inserted_verbatim_even_with_backslashes_and_dollars(self):
         self.write("a", "$p = '__PATH__'")
-        self.assertEqual(ps.render("a", path=r"C:\x\$y\1"), r"$p = 'C:\x\$y\1'")
+        self.assertEqual(ps.render("a", path=r"C:\x\$y\1").rstrip(), r"$p = 'C:\x\$y\1'")
 
     def test_a_placeholder_may_be_called_name(self):
         self.write("a", '$n = "__NAME__"')
-        self.assertEqual(ps.render("a", name="AcmeRtr01"), '$n = "AcmeRtr01"')
+        self.assertEqual(ps.render("a", name="AcmeRtr01").rstrip(), '$n = "AcmeRtr01"')
+
+    def test_the_documentation_header_is_not_sent_to_the_vm(self):
+        self.write("a", "# purpose\n# Runs on: guest\n\nWrite-Output 1\n# a comment in the body stays\nWrite-Output 2\n")
+        text = ps.render("a")
+        self.assertTrue(text.startswith("Write-Output 1"))
+        self.assertIn("# a comment in the body stays", text)
 
     def test_include_pulls_in_a_fragment_without_its_header(self):
         self.write("_frag", "# header that must not leak\n# Runs on: guest (fragment)\n\nGet-Date")
@@ -102,7 +108,9 @@ class RepositoryScriptTests(unittest.TestCase):
     def test_every_script_renders_when_given_exactly_its_placeholders(self):
         for name in SCRIPTS:
             tokens = {t.strip("_").lower(): "1" for t in ps.placeholders(name)}
-            ps.render(name, **tokens)             # raises on any mismatch
+            text = ps.render(name, **tokens)             # raises on any mismatch
+            self.assertFalse(text.lstrip().startswith("#"), f"{name}: a header comment leaked into the rendered script")
+            self.assertNotIn("#include", text, name)
 
     def test_probes_are_read_only(self):
         changing = re.compile(r"\b(Set|New|Add|Remove|Restart|Stop|Start|Install|Uninstall|Enable|Disable|Rename|Move|"

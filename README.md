@@ -19,6 +19,7 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | `preflight`, `destroy`, `doctor`, ownership/containment checks | Proven; covered by offline tests |
 | `verify` (compares the running lab with the config) | Written and unit-tested; **not yet run against a live lab** |
 | Per-build generated passwords (nothing secret in the config or git) | Written and unit-tested; **not yet run in a live build** |
+| `start`, `stop`, `snapshot`, `restore` (run the lab day to day) | Written and unit-tested; the read-only parts ran against the host, the Hyper-V actions **have not run live yet** |
 | Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
 | Security baseline (CIS/Microsoft GPOs, audit policy, SMB hardening) | Planned |
 
@@ -82,14 +83,37 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
 | `verify` | Read-only probes inside the running VMs, compared with the config. Exits 1 on any failure. Never starts a VM |
 | `credentials` | Prints the generated lab passwords (the only command that ever shows them) |
+| `start [--no-wait]` | Starts the lab in dependency order (router, domain controller, workstation) and waits for each guest to answer; refuses if free RAM is short |
+| `stop [--force]` | Stops it in the reverse order with a graceful guest shutdown (`--force` powers off) |
+| `snapshot NAME` | A checkpoint of every lab VM taken together (all running or all off), tagged as this lab's |
+| `snapshots` | Lists the snapshot sets and whether each is complete |
+| `restore NAME` | Rolls every lab VM back to a snapshot; everything done since is lost, so you type the name to confirm |
+| `snapshot-delete NAME` | Deletes a snapshot set |
 | `status` | The lab's VMs (only objects this tool owns) |
 | `destroy [--dry-run] [--yes]` | Removes the lab's VMs, switch, disks, generated files and generated passwords |
 | `doctor` | Repairs: clears broken ("ghost") VM records left by failed builds, and re-adopts the lab's own switch if a host reboot cleared its ownership note |
 | `reset` | Forgets the build checkpoint |
 | `rebuild` | `destroy`, then `build` |
 
-Run `python main.py` with no command for an interactive prompt. `--ram-headroom-gb N` overrides the
-preflight RAM headroom for one run.
+Run `python main.py` with no command for an interactive prompt (every flag works there too).
+`--ram-headroom-gb N` overrides the preflight RAM headroom for one run, and `--dry-run` previews `destroy`,
+`start`, `stop`, `snapshot`, `restore` and `snapshot-delete`.
+
+Snapshot rules: only checkpoints named `hvlab:<lab>:NAME` are ever listed, restored or deleted (a
+checkpoint you made by hand in Hyper-V Manager is invisible to the tool), and a set must exist on all
+three VMs to be restorable.
+
+### A class session
+
+```powershell
+python main.py build                  # once, before term (about 25-30 minutes)
+python main.py snapshot baseline      # known-good starting point
+python main.py stop                   # end of the first session
+
+python main.py start                  # each class
+python main.py restore baseline       # when students have broken it
+python main.py destroy                # end of term
+```
 
 ## Safety model
 
@@ -155,6 +179,7 @@ core/
   network_config.py        router (RRAS NAT), DC and client networking
   environment_builder.py   the build pipeline
   verify.py                `verify`: probes + evaluators
+  lifecycle.py             start / stop / snapshot / restore
   teardown.py              `destroy` and `doctor`
   credentials.py           per-build generated passwords (.secrets/, never in git)
 domain/                    AD install, DHCP, DNS records, OUs, users, DN helpers

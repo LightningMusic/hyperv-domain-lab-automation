@@ -1,7 +1,7 @@
 """
 main.py - ACME Hyper-V Lab Automation
 
-Usage: python main.py [command] [--dry-run] [--yes] [--only router] [--ram-headroom-gb N]
+Usage: python main.py [command] [name] [--dry-run] [--yes] [--force] [--no-wait] [--only router] [--ram-headroom-gb N]
 
   preflight   read-only audit of the host; changes nothing
   build       stand the lab up (runs preflight first); --only router builds just
@@ -11,6 +11,13 @@ Usage: python main.py [command] [--dry-run] [--yes] [--only router] [--ram-headr
   verify      read-only check of the RUNNING lab against the config; exit 1 on any failure
   credentials show the generated lab passwords (from .secrets/, never from git)
   rebuild     destroy, then build
+
+  start       start the lab: router, then domain controller, then workstation (waits for each)
+  stop        stop it in the reverse order (graceful; --force powers off)
+  snapshot NAME     checkpoint every lab VM together (e.g. a known-good 'baseline')
+  snapshots         list the snapshot sets
+  restore NAME      roll every lab VM back to a snapshot (discards what happened since)
+  snapshot-delete NAME
   doctor      repair: clear broken VM records left by failed builds, and re-adopt this
               lab's switch if a host reboot cleared its ownership note
   reset       forget the build checkpoint
@@ -19,6 +26,7 @@ With no command, an interactive prompt opens.
 """
 import argparse
 import os
+import shlex
 import sys
 
 from prompt_toolkit import prompt
@@ -32,6 +40,7 @@ from core.environment_builder import build_lab, reset_build
 from core.preflight           import run_preflight
 from core.teardown            import teardown, remove_ghost_records, adopt_untagged_switch
 from core                     import ownership
+from core                     import lifecycle
 
 
 def cmd_preflight(opts):
@@ -71,6 +80,43 @@ def cmd_credentials(opts):
         print(f"  {label:<36} {pw}")
     print("\n  Do not paste these into chats, tickets or screenshots.\n")
     return 0
+
+
+def _name(opts):
+    name = getattr(opts, "name", None)
+    if not name:
+        raise lifecycle.LifecycleError("this command needs a snapshot name, e.g.  python main.py snapshot baseline")
+    return name
+
+
+def cmd_start(opts):
+    print("\n▶  Start lab\n")
+    return lifecycle.start_lab(wait=not opts.no_wait, ram_headroom_gb=opts.ram_headroom_gb, dry_run=opts.dry_run)
+
+
+def cmd_stop(opts):
+    print("\n⏹  Stop lab\n")
+    return lifecycle.stop_lab(force=opts.force, dry_run=opts.dry_run)
+
+
+def cmd_snapshot(opts):
+    print("\n📸 Snapshot\n")
+    return lifecycle.take_snapshot(_name(opts), dry_run=opts.dry_run)
+
+
+def cmd_snapshots(opts):
+    print("\n📸 Snapshots\n")
+    return lifecycle.show_snapshots()
+
+
+def cmd_restore(opts):
+    print("\n⏪ Restore snapshot\n")
+    return lifecycle.restore_snapshot(_name(opts), assume_yes=opts.yes, dry_run=opts.dry_run)
+
+
+def cmd_snapshot_delete(opts):
+    print("\n🗑  Delete snapshot\n")
+    return lifecycle.delete_snapshot(_name(opts), assume_yes=opts.yes, dry_run=opts.dry_run)
 
 
 def cmd_destroy(opts):
@@ -123,32 +169,50 @@ DISPATCH = {
     "rebuild":   cmd_rebuild,
     "doctor":    cmd_doctor,
     "reset":     cmd_reset,
+    "start":     cmd_start,
+    "stop":      cmd_stop,
+    "snapshot":  cmd_snapshot,
+    "snapshots": cmd_snapshots,
+    "restore":   cmd_restore,
+    "snapshot-delete": cmd_snapshot_delete,
 }
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="main.py", description="ACME Hyper-V Lab Automation Tool")
+    parser.add_argument("command", nargs="?", choices=DISPATCH.keys())
+    parser.add_argument("name", nargs="?", help="snapshot name (snapshot, restore, snapshot-delete)")
+    parser.add_argument("--dry-run", action="store_true", help="show what would happen; change nothing")
+    parser.add_argument("--yes", action="store_true", help="skip confirmation prompts")
+    parser.add_argument("--force", action="store_true", help="stop: power the VMs off instead of a graceful shutdown")
+    parser.add_argument("--no-wait", action="store_true", help="start: do not wait for each guest to answer")
+    parser.add_argument("--only", choices=["router"],
+                        help="build/preflight only part of the lab (router = switch + router VM + NAT smoke test)")
+    parser.add_argument("--ram-headroom-gb", type=int, default=None, metavar="N",
+                        help="override preflight.ram_headroom_gb for this run")
+    return parser
 
 
 def main():
     require_admin()
     os.chdir(PROJECT_ROOT)
 
-    parser = argparse.ArgumentParser(description="ACME Hyper-V Lab Automation Tool")
-    parser.add_argument("command", nargs="?", choices=DISPATCH.keys())
-    parser.add_argument("--dry-run", action="store_true", help="show what would happen; change nothing")
-    parser.add_argument("--yes", action="store_true", help="skip confirmation prompts")
-    parser.add_argument("--only", choices=["router"],
-                        help="build/preflight only part of the lab (router = switch + router VM + NAT smoke test)")
-    parser.add_argument("--ram-headroom-gb", type=int, default=None, metavar="N",
-                        help="override preflight.ram_headroom_gb for this run")
+    parser = build_parser()
     args = parser.parse_args()
 
     # One-shot mode
     if args.command:
-        rc = DISPATCH[args.command](args)
+        try:
+            rc = DISPATCH[args.command](args)
+        except lifecycle.LifecycleError as e:
+            print(f"\n  ! {e}\n")
+            rc = 1
         sys.exit(rc or 0)
 
     # Interactive mode
     print("\n🧠 ACME Lab Interactive Mode")
     print("Commands: " + ", ".join(DISPATCH))
-    print("Add --dry-run to destroy/rebuild to preview.  Type 'help' or 'exit'.\n")
+    print("Any command takes the same flags as on the command line (--dry-run, --yes, --force ...).  Type 'help' or 'exit'.\n")
 
     while True:
         try:
@@ -162,12 +226,13 @@ def main():
                 print(__doc__)
                 continue
 
-            tokens = line.split()
-            cmd, flags = tokens[0], set(tokens[1:])
-            if cmd not in DISPATCH:
-                print(f"Unknown command: {cmd}")
+            try:
+                opts = parser.parse_args(shlex.split(line))
+            except SystemExit:                       # argparse already printed what was wrong
                 continue
-            DISPATCH[cmd](argparse.Namespace(dry_run="--dry-run" in flags, yes="--yes" in flags))
+            if not opts.command:
+                continue
+            DISPATCH[opts.command](opts)
 
         except KeyboardInterrupt:
             print("\nExiting.")

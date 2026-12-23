@@ -51,13 +51,17 @@ def _strip_leading_comments(text: str) -> str:
 
 
 def load(name: str) -> str:
-    """The script's text with `#include` fragments expanded (placeholders untouched)."""
+    """
+    The script's code: `#include` fragments expanded, the leading documentation header removed
+    (it is for readers of the .ps1 file; it need not travel to a VM or fill the logs).
+    Placeholders are untouched.
+    """
     def expand(match):
         fragment = _strip_leading_comments(_read(match.group(1)))   # the fragment's own header stays out of the script
         if _TOKEN.search(fragment):
             raise ScriptError(f"fragment {match.group(1)} contains a placeholder; fragments must be static")
         return fragment
-    return _INCLUDE.sub(expand, _read(name))
+    return _strip_leading_comments(_INCLUDE.sub(expand, _read(name))) + "\n"
 
 
 def placeholders(name: str) -> set:

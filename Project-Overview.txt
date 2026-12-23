@@ -1,504 +1,134 @@
 # Project Overview
 
-This project is a **Python-based infrastructure automation tool** that automatically deploys a complete enterprise-style lab environment using **Microsoft Hyper-V**.
+An all-Windows Active Directory lab ("ACME") that builds itself on Hyper-V from one config file,
+checks itself, resets itself, and removes itself without touching anything else on the machine.
 
-The system reads a configuration file (`ACME_Automation_Steps.json`) and builds an entire domain network automatically, including virtual machines, networking, directory services, storage systems, and security policies.
+It exists for teaching: a realistic small enterprise network (router, domain controller with DNS
+and DHCP, file shares, a domain-joined Windows 11 workstation, Group Policy) that an instructor can
+stand up in about half an hour, hand to students, and put back to a known-good state in minutes.
 
-The environment includes:
-
-* **Windows Server 2022** for domain infrastructure
-* **Windows 11** for client systems
-* **Ubuntu Server (Apache)** for web services
-* **Active Directory** for identity and access management
-
-Unlike traditional labs, **every component is built from scratch by the automation system**, including routers, servers, and storage systems.
+The command-line reference, requirements and quick start are in README.md. This file explains what
+the lab is, why it is built the way it is, and where it is going.
 
 ---
 
-# What the Project Automatically Builds
+# What gets built
 
-The system creates a **fully functional enterprise lab environment** that simulates real-world infrastructure.
+```
+ internet
+    |
+ host's Default Switch  (Hyper-V's own NAT; the lab changes nothing on the host's network)
+    |
+ AcmeRtr01   Windows Server 2022 Core, RRAS NAT, 192.168.4.1
+    |
+ AcmeBusiness  (PRIVATE virtual switch: no host adapter, no host IP)
+    |------------------------------------------------------------.
+ AcmePDC01  Server 2022, 192.168.4.3                       AcmeWks1001  Windows 11 Enterprise
+   Active Directory, DNS, DHCP, file shares (E:)             DHCP lease 192.168.4.100, domain-joined
+```
+
+Domain `ad.acme.edu` (NetBIOS ACME), subnet 192.168.4.0/24.
+
+* Active Directory: forest and domain, forwarders and a reverse zone in DNS, an authorized DHCP scope
+  with the workstation reserved by its real MAC address.
+* Directory content: OU tree CorporateOffice (IT, Users, Users/SecTest, Computers), a test user and a
+  disabled template user. Group creation follows the AGDLP pattern (accounts -> global groups ->
+  domain-local groups -> permissions, named GG_ and DL_); the shipped config lists no groups, so none
+  are created yet.
+* File services: Users$, PUB and APPS shares on a separate data disk, plus a home folder.
+* Group Policy: one baseline GPO linked to the domain (logon banner, hide last user, inactivity
+  timeout) and the domain password and lockout policy.
+
+Everything above comes from ACME_Automation_Steps.json; changing the config changes the lab.
 
 ---
 
-# 🖥️ Virtual Infrastructure Creation
+# How a build works
 
-The program automatically provisions:
+`python main.py build` runs these phases, and every one of them can safely be run again:
 
-• Virtual network (Hyper-V switch)
-• Router VM (AcmeRtr01)
-• Primary Domain Controller (AcmePDC01)
-• Secondary Server / Storage Node (AcmePDC02)
-• Workstation VM (AcmeWks1001)
-• Web Server VM (Ubuntu / Apache)
+1. Validation     - read-only checks: Hyper-V up, ISOs present, disk and RAM, VM specs meet the OS
+                    minimums, no name or subnet collisions, credentials state.
+2. Credentials    - generates this build's passwords into .secrets/ (never the config, never git).
+3. VM deployment  - creates the private switch and the three VMs, installs Windows unattended
+                    (answer-file ISO, boot-from-DVD key sent through Hyper-V), ejects the media and
+                    deletes the answer files when each install finishes.
+4. Infrastructure - router NAT, DC address, AD promotion, DNS, DHCP, OUs and users, the data volume
+                    and shares.
+5. Domain join    - the workstation takes a DHCP lease, joins, restarts, and is moved to its OU.
+6. Group Policy   - creates and links the baseline GPO.
+7. Final checks   - forces a policy update and checks every VM's Windows license.
 
-All systems are deployed via **PowerShell automation executed from Python**.
-
----
-
-# 🌐 Automatic Router Creation
-
-The router VM is fully automated and replaces the need for prebuilt appliances.
-
-The router:
-
-• is created dynamically
-• has dual network adapters
-• is configured for NAT
-• routes traffic between lab and host network
-
-Responsibilities:
-
-• Default gateway for all lab systems
-• Internet access via NAT
-• Internal traffic routing
+Guests are managed over PowerShell Direct (VMBus), so the lab needs no guest networking to be
+controlled. Reboots are driven from the host, which waits for the guest's boot time to change.
+The PowerShell lives in scripts/ as real .ps1 files.
 
 ---
 
-# 🏢 Domain Controller Deployment
-
-The primary server (AcmePDC01) is configured as the domain controller.
-
-Automatically installs:
-
-• Active Directory Domain Services
-• DNS
-• DHCP
-
-Domain example:
+# Running it as a class lab
 
 ```
-ad.acme.edu
+python main.py preflight         is this host ready?
+python main.py build             about 25-30 minutes, mostly the OS installs
+python main.py verify            does the running lab match the config? (exit code 1 if not)
+python main.py snapshot baseline a known-good checkpoint of all three VMs
+python main.py stop              end of the session (graceful shutdown, reverse order)
+python main.py start             next session (router, then DC, then workstation)
+python main.py restore baseline  after students have broken it: back to the baseline
+python main.py destroy           end of term: removes only what this tool created
 ```
+
+`start`, `stop`, `snapshot`, `restore` and `verify` are written and unit-tested but have not yet
+been run against a live lab; the build itself has.
 
 ---
 
-# 🧱 Active Directory Structure
+# Design principles
 
-The system builds a full OU hierarchy:
-
-```
-CorporateOffice
-├── Users
-├── Computers
-├── IT
-└── Users/SecTest
-```
-
----
-
-# 👥 User and Security Group Automation
-
-Users are created automatically from config.
-
-Example:
-
-```
-SecTest
-CorpUser
-```
-
-Security model:
-
-```
-AGDLP
-Accounts → Global → Domain Local → Permissions
-```
+* Contained. The lab lives on a private switch and inside its own folder. It never changes the host's
+  network, never touches a VM or switch it did not create, and refuses paths outside the project.
+* Owned. Every VM and switch carries an ownership tag and is recorded in state/manifest.json (the
+  switch by GUID too, because Hyper-V clears a switch's notes when the host reboots). Teardown shows
+  its plan first and asks for the tag to be typed back.
+* Idempotent. A build that stops halfway is finished by running it again.
+* No secrets in git. Generated per-build passwords, masked in logs, removed on destroy.
+* Verifiable. Offline tests (nothing needs Hyper-V), PowerShell syntax checks, a pyflakes-clean code
+  base, CI on every push, and a `verify` command that checks the real lab against the config.
+* Honest. Anything not yet proven on real VMs says so (see below).
 
 ---
 
-# 📁 Shared Storage and File Services
+# Where it stands
 
-The environment provisions shared folders:
+Proven on real VMs: unattended installs, router NAT, AD, DNS, DHCP, OUs and users, shares, domain
+join, the baseline GPO, and a lab client reaching the internet through the router.
 
-```
-Users$
-PUB
-APPS
-```
+Written and unit-tested, not yet run live: `verify`, generated passwords, start/stop and snapshots.
 
-Drive mappings:
-
-```
-H: → Home directory
-I: → Shared storage
-```
+Known issue: an old Windows 11 evaluation ISO can come up already expired, and Windows then powers
+the VM off about every hour. The build checks each VM's license and says so; use a current ISO.
 
 ---
 
-# 💽 Advanced Storage System (AcmePDC02)
+# Planned
 
-A second server (**AcmePDC02**) is deployed for enterprise storage simulation.
+These are the next chapters of the curriculum, from the original design; none is wired into `build`
+yet:
 
-This includes:
-
-### Disk Configuration
-
-• 5 × 30GB disks
-• 1 × 50GB disk
-
-### Storage Features
-
-• Simple volume (G:)
-• Storage Pool (Pool1)
-• RAID-like parity virtual disks
-• Volumes:
-
-```
-E: → Vol1 (RAID / Parity)
-F: → Vol2 (RAID / Parity)
-G: → Vol3 (Simple Disk)
-```
-
-### Shared Folders
-
-```
-Vol1Test
-Vol3Test
-```
+* Storage server (AcmePDC02): five 30 GB disks and one 50 GB disk, a storage pool with parity
+  ("RAID-like") volumes alongside a simple volume, and shares on each.
+* Failure simulation: lose a simple disk (data loss) and a parity disk (degraded but available), then
+  repair and rebuild, to teach why resilient storage matters.
+* Backup and recovery: Windows Server Backup jobs, file-level restore, restore to another volume,
+  and a disaster-recovery exercise.
+* Security baseline: CIS / Microsoft baseline GPOs, audit policy, SMB hardening, AD hygiene.
+* Faster, smaller labs: golden images with differencing disks (a build in minutes, a fraction of the
+  disk), lower RAM use, and several independent labs per host so every student can have their own.
 
 ---
 
-# 🧪 Failure Simulation System
-
-The lab includes **real-world failure scenarios**:
-
-### Simulated Events
-
-• Simple disk failure (data loss)
-• RAID disk failure (degraded performance)
-• RAID rebuild and repair
-
-### Learning Outcomes
-
-• Difference between simple vs resilient storage
-• Data availability under failure
-• Recovery workflows
-
----
-
-# 💾 Backup and Recovery System
-
-The system installs and configures:
-
-• Windows Server Backup
-
-### Backup Features
-
-• Custom backup jobs
-• Remote backup storage
-• Volume-level backup (E:, F:, G:)
-
-### Recovery Capabilities
-
-• File-level restore
-• Recovery to alternate volumes
-• Disaster recovery simulation
-
----
-
-# 🌐 DNS Infrastructure
-
-The system configures enterprise DNS features:
-
-### Records Created
-
-• A Records (Host records)
-• CNAME (Aliases)
-• MX Records (Mail routing)
-
-### Advanced Features
-
-• Reverse Lookup Zone
-• DNS cache flushing scenarios
-• Name resolution testing
-
----
-
-# 🌍 Web Server (Ubuntu + Apache)
-
-A Linux-based web server is included:
-
-### Features
-
-• Ubuntu Server VM deployment
-• Apache web server
-• Static site hosting
-
-### Example Access
-
-```
-http://192.168.4.45
-http://testweb.ad.acme.edu
-http://b2b.ad.acme.edu
-```
-
-This introduces **cross-platform infrastructure (Windows + Linux)**.
-
----
-
-# 📡 DHCP Configuration
-
-DHCP is fully automated.
-
-Scope example:
-
-```
-192.168.4.100 – 192.168.4.249
-```
-
-Provides:
-
-• IP addresses
-• DNS server
-• Default gateway
-• Domain name
-
-### Advanced DHCP Features
-
-• Reservations for servers
-• WINS configuration
-• Scope customization
-
----
-
-# 🔐 Group Policy Deployment
-
-Security policies include:
-
-### Password Policy
-
-• Minimum length
-• Expiration
-
-### Account Security
-
-• Lockout rules
-
-### System Security
-
-• Login banner
-• Hide last user
-• Timeout settings
-
-### Environment Config
-
-• Desktop settings
-• Drive mappings
-
----
-
-# 🖥️ Domain Join Automation
-
-Workstation VM automatically:
-
-• Joins domain
-• Receives GPOs
-• Maps drives
-• Gets proper OU placement
-
----
-🧠 Module Responsibilities
-core/
-
-Handles all infrastructure orchestration and system-level automation logic.
-
-hyperv_manager.py → VM lifecycle and Hyper-V control
-vm_creator.py → VM creation logic
-network_config.py → virtual networking
-orchestrator.py → step execution pipeline
-progress_tracker.py → deployment tracking
-validators.py → environment validation
-
-New Advanced Modules:
-
-storage_manager.py → disk management, storage pools, RAID
-backup_manager.py → backup and restore operations
-dns_manager.py → DNS server configuration logic
-linux_manager.py → Ubuntu server + Apache automation
-
-domain/
-
-Handles Active Directory and domain-level configuration.
-
-ad_installer.py → AD DS installation and promotion
-dhcp_config.py → DHCP scope configuration
-ou_manager.py → OU creation
-user_manager.py → users and groups
-
-New Additions:
-
-dns_records.py → A, CNAME, MX records
-dhcp_reservations.py → DHCP reservations and WINS
-infrastructure/
-
-Handles post-deployment configuration and system behavior.
-
-domain_join.py → domain joining
-gpo_manager.py → group policy configuration
-shares.py → shared folders
-
-New:
-
-failure_simulator.py → disk failures, RAID degradation, recovery
-utils/
-
-Provides low-level execution tools and helpers.
-
-powershell_runner.py → executes PowerShell commands
-ssh_runner.py → executes remote Linux commands (Ubuntu server)
-checkpoint.py → step persistence system
-logger.py → logging system
-unattended/
-
-Contains automated installation configuration files.
-
-install_media/
-
-Stores ISO files for:
-
-Windows Server 2022
-Windows 11
-(Future: Ubuntu Server ISO)
-LabVMs/
-
-All virtual machines and disks are stored here for easy cleanup.
-
-logs/
-
-Stores deployment logs for debugging and auditing
----
-
-# 📁 Single-Folder Lab Design
-
-All infrastructure is contained in one directory:
-
-```
-LabVMs/
-├── AcmeRtr01
-├── AcmePDC01
-├── AcmePDC02
-├── AcmeWks1001
-├── AcmeWeb01
-└── Logs
-```
-
-This allows:
-
-• Easy cleanup
-• No leftover artifacts
-• Rapid redeployment
-
----
-
-# 🧠 Project Architecture
-
-Updated modular structure:
-
-Lab Deployment
-│
-├── ACME_Automation_Steps.json
-├── config_loader.py
-├── main.py
-├── destroy_lab.ps1
-├── Project-Overview.txt
-│
-├── core
-│   ├── hyperv_manager.py
-│   ├── vm_creator.py
-│   ├── network_config.py
-│   ├── orchestrator.py
-│   ├── progress_tracker.py
-│   ├── validators.py
-│   ├── storage_manager.py
-│   ├── backup_manager.py
-│   ├── dns_manager.py
-│   ├── linux_manager.py
-│   └── __init__.py
-│
-├── domain
-│   ├── ad_installer.py
-│   ├── dhcp_config.py
-│   ├── dhcp_reservations.py
-│   ├── dns_records.py
-│   ├── ou_manager.py
-│   ├── user_manager.py
-│   └── __init__.py
-│
-├── infrastructure
-│   ├── domain_join.py
-│   ├── gpo_manager.py
-│   ├── shares.py
-│   ├── failure_simulator.py
-│   └── __init__.py
-│
-├── utils
-│   ├── powershell_runner.py
-│   ├── ssh_runner.py
-│   ├── checkpoint.py
-│   ├── logger.py
-│   └── __init__.py
-│
-├── unattended
-│   ├── server_autounattend.xml
-│   ├── workstation_autounattend.xml
-│
-├── install_media
-│   ├── SERVER_EVAL_x64FRE_en-us.iso
-│   ├── Windows_11_Eval.iso
-│
-├── LabVMs
-├── logs
-│   └── deployment.log
-│
-└── __pycache__
-
----
-
-# 🚀 Deployment Workflow
-
-Full pipeline:
-
-1. Load configuration
-2. Create virtual network
-3. Deploy router
-4. Configure NAT
-5. Deploy domain controller
-6. Install AD, DNS, DHCP
-7. Configure AD structure
-8. Create users/groups
-9. Deploy storage server (PDC02)
-10. Configure disks and RAID
-11. Create shares
-12. Install backup system
-13. Run backup job
-14. Deploy Ubuntu web server
-15. Configure DNS records
-16. Configure DHCP advanced settings
-17. Deploy workstation
-18. Join domain
-19. Apply GPOs
-20. Run validation checks
-
----
-
-# 🧹 Automated Lab Cleanup
-
-The project includes a full teardown script:
-
-```
-.\destroy_lab.ps1
-```
-
-Removes:
-
-• All VMs
-• Virtual switches
-• Disk files
-• Entire lab directory
-
-This enables:
-
-• Rapid resets
-• Clean testing cycles
-• Repeatable deployments
+# Scope
+
+The lab is Windows only by design. Linux servers and competition-style extras are deliberately out.
+It is intended for lab and educational use; evaluation software is subject to Microsoft's evaluation
+license terms.
