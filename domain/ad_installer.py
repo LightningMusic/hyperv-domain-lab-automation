@@ -1,8 +1,9 @@
 import time
 
 from core.hyperv_manager import exec_in_vm
-from config_loader import get_domain_config, get_dc_name
+from config_loader import get_domain_config, get_dc_name, get_safe_mode_password
 from utils.logger import get_logger
+from utils.powershell_runner import ps_quote
 
 log   = get_logger("ad_installer")
 DC_VM = get_dc_name()
@@ -49,7 +50,7 @@ def verify_ad():
 
 def install_active_directory():
     cfg = get_domain_config()
-    domain, netbios, safepass = cfg["name"], cfg["netbios"], cfg["safe_mode_password"]
+    domain, netbios = cfg["name"], cfg["netbios"]
     log.info(f"[AD] Installing Active Directory: {domain}")
 
     if is_ad_installed():
@@ -61,7 +62,7 @@ def install_active_directory():
     try:
         _run_on_dc(f"""
 Import-Module ADDSDeployment
-$sp=ConvertTo-SecureString "{safepass}" -AsPlainText -Force
+$sp=ConvertTo-SecureString {ps_quote(get_safe_mode_password())} -AsPlainText -Force
 Install-ADDSForest -DomainName "{domain}" -DomainNetbiosName "{netbios}" -SafeModeAdministratorPassword $sp -InstallDNS -Force
 """)
     except Exception as e:

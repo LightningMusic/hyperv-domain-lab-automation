@@ -25,12 +25,27 @@ _SECRET_PATTERNS = (
 )
 
 
+# Literal secret values known to this process (generated or configured lab passwords).
+# Anything printed, logged or put in an error has every occurrence masked, in addition
+# to the pattern-based masking above, so a password cannot leak through some other string.
+_KNOWN_SECRETS: set = set()
+_MIN_SECRET_LEN = 6          # shorter values would mask ordinary text
+
+
+def register_secret(value) -> None:
+    if value and len(str(value)) >= _MIN_SECRET_LEN:
+        _KNOWN_SECRETS.add(str(value))
+
+
 def redact(text):
     """Mask passwords before anything is printed, logged or put in an error."""
     if not text:
         return text
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub(r"\1********\2", text)
+    # longest first, so a secret that contains a shorter one is masked whole
+    for secret in sorted(_KNOWN_SECRETS, key=len, reverse=True):
+        text = text.replace(secret, "********")
     return text
 
 

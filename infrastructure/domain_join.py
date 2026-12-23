@@ -1,10 +1,10 @@
 import time
 from core.hyperv_manager import exec_in_vm, reboot_vm
 from config_loader import get_domain_join, get_domain_config, get_dc_name, get_workstation_name, get_admin_password
+from utils.powershell_runner import ps_quote
 
 DC_VM          = get_dc_name()
 WORKSTATION_VM = get_workstation_name()
-ADMIN_PASS     = get_admin_password()
 
 def _run_on_vm(vm_name, ps):
     return exec_in_vm(vm_name, ps, return_output=True)
@@ -28,8 +28,8 @@ def wait_for_dc(domain_name, timeout=600):
 def join_machine(vm_name, domain_name):
     print(f"[JOIN] Joining {vm_name} to {domain_name}")
     _run_on_vm(vm_name, f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("Administrator@{domain_name}", $sp)
+$sp   = ConvertTo-SecureString {ps_quote(get_admin_password())} -AsPlainText -Force
+$cred = New-Object System.Management.Automation.PSCredential ({ps_quote("Administrator@" + domain_name)}, $sp)
 Add-Computer -DomainName "{domain_name}" -Credential $cred -Force -EA Stop
 """)
 

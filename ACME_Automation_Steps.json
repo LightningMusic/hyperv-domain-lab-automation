@@ -11,15 +11,17 @@
   },
 
   "preflight": {
-    "min_free_gb":      120,
+    "min_free_gb":      80,
+    "_note":            "Disks are dynamic: the full lab (router, DC with 2 data disks, workstation) measured 38 GB on disk after a complete build, so 80 GB leaves about 2x margin for install-time growth.",
     "ram_headroom_gb":  8
   },
 
   "environment": {
     "domain_name":        "ad.acme.edu",
     "netbios_name":       "ACME",
-    "admin_password":     "Password123!",
-    "safe_mode_password": "Password123!",
+    "admin_password":     "@generate",
+    "safe_mode_password": "@generate",
+    "_credentials_note":  "\"@generate\" = a random password is created by the first build and kept in .secrets/ (gitignored); show it with: python main.py credentials. A literal value here also works but is public once committed.",
     "network": {
       "subnet":      "192.168.4.0/24",
       "gateway":     "192.168.4.1",
@@ -75,11 +77,11 @@
     "users": [
       {
         "username": "SecTest", "firstname": "Sec", "lastname": "Testing",
-        "password": "Password01", "ou": "CorporateOffice/Users"
+        "password": "@generate", "ou": "CorporateOffice/Users"
       },
       {
         "username": "CorpUser", "firstname": "CorpUser", "lastname": "Template",
-        "password": "Password01", "disabled": true,
+        "password": "@generate", "disabled": true,
         "password_never_expires": true, "ou": "CorporateOffice/Users"
       }
     ]

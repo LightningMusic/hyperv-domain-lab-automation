@@ -3,6 +3,7 @@ Offline tests of the safety logic (no Hyper-V, no PowerShell, no VMs).
 
 Run from the project root:   python -m unittest discover -s tests -t . -v
 """
+import re
 import unittest
 import xml.dom.minidom
 
@@ -88,9 +89,13 @@ class ChildEnvTests(unittest.TestCase):
 
 class CredentialFallbackTests(unittest.TestCase):
     def setUp(self):
+        import unittest.mock as m
         import core.hyperv_manager as hv
         self.hv = hv
         hv._DOMAIN_ACCOUNT_VMS.discard("AcmePDC01")
+        pw = m.patch.object(hv, "get_admin_password", return_value="Unit-Test-Pw-12")
+        pw.start()
+        self.addCleanup(pw.stop)
 
     def tearDown(self):
         self.hv._DOMAIN_ACCOUNT_VMS.discard("AcmePDC01")
@@ -101,7 +106,7 @@ class CredentialFallbackTests(unittest.TestCase):
 
         def fake_run_ps(script, **kw):
             calls.append(script)
-            if 'PSCredential ("Administrator"' in script:
+            if "PSCredential ('Administrator'" in script:
                 raise RuntimeError("ERR: The credential is invalid.")
             return "ok"
 
@@ -140,7 +145,7 @@ class CredentialFallbackTests(unittest.TestCase):
             for f in (root / sub).glob("*.py"):
                 if f.name == "hyperv_manager.py":
                     continue
-                if 'PSCredential ("Administrator",' in f.read_text(encoding="utf-8"):
+                if re.search(r"""PSCredential\s*\(\s*["']Administrator["']\s*,""", f.read_text(encoding="utf-8")):
                     offenders.append(f"{sub}/{f.name}")
         self.assertEqual(offenders, [], "use core.hyperv_manager.exec_in_vm instead")
 
@@ -237,12 +242,13 @@ class RouterScriptTests(unittest.TestCase):
 
 class UnattendTests(unittest.TestCase):
     def setUp(self):
+        import unittest.mock as m
         import core.hyperv_manager as hv
         self.hv = hv
-        self._orig = hv.ADMIN_PASS
-
-    def tearDown(self):
-        self.hv.ADMIN_PASS = self._orig
+        # the password normally comes from .secrets/ (created only by `build`); never read it in a unit test
+        self._pw = m.patch.object(hv, "get_admin_password", return_value="Unit-Test-Pw-12")
+        self._pw.start()
+        self.addCleanup(self._pw.stop)
 
     def test_xml_is_well_formed_and_sets_name_and_edition(self):
         doc = xml.dom.minidom.parseString(self.hv._unattend_xml("AcmePDC01", 2))
@@ -250,8 +256,9 @@ class UnattendTests(unittest.TestCase):
         self.assertIn("2", [n.firstChild.data for n in doc.getElementsByTagName("Value")])
 
     def test_special_characters_in_password_are_escaped(self):
-        self.hv.ADMIN_PASS = "a&b<c>\"'"
-        xml.dom.minidom.parseString(self.hv._unattend_xml("AcmePDC01", 2))   # must not raise
+        import unittest.mock as m
+        with m.patch.object(self.hv, "get_admin_password", return_value="a&b<c>\"'"):
+            xml.dom.minidom.parseString(self.hv._unattend_xml("AcmePDC01", 2))   # must not raise
 
     def test_every_role_has_an_install_profile(self):
         for vm in cl.get_vms():

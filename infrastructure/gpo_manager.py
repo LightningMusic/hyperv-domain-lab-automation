@@ -1,9 +1,8 @@
 from core.hyperv_manager import exec_in_vm
 from utils.powershell_runner import ps_quote as _ps_quote
-from config_loader import get_gpo_config, get_dc_name, get_domain_config, get_admin_password
+from config_loader import get_gpo_config, get_dc_name, get_domain_config
 
 DC_VM      = get_dc_name()
-ADMIN_PASS = get_admin_password()
 
 def _run_on_dc(ps):
     return exec_in_vm(DC_VM, f"Import-Module GroupPolicy\n{ps}", return_output=True)

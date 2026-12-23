@@ -1,8 +1,7 @@
-from config_loader import get_admin_password, get_dc_name
+from config_loader import get_dc_name
 from core.hyperv_manager import exec_in_vm
 
 DC_VM = get_dc_name()
-ADMIN_PASS = get_admin_password()
 
 
 def _run_on_dc(ps_script, return_output=False):

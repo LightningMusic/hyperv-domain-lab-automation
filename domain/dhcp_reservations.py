@@ -1,9 +1,9 @@
 from core.hyperv_manager import exec_in_vm
 from utils.powershell_runner import run_ps
-from config_loader import get_dhcp_config, get_dc_name, get_workstation_name, get_admin_password
+from config_loader import get_dhcp_config, get_dc_name, get_workstation_name
 from utils.logger import get_logger
 
-log=get_logger("dhcp_reservations"); DC_VM=get_dc_name(); ADMIN_PASS=get_admin_password()
+log=get_logger("dhcp_reservations"); DC_VM=get_dc_name()
 
 def _run_on_dc(ps):
     return exec_in_vm(DC_VM, ps, return_output=True)

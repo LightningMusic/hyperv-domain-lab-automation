@@ -13,6 +13,7 @@ Containment rules (see core/ownership.py):
   * Every file lives under the project folder.
 """
 import os
+import shutil
 import time
 import threading
 from xml.sax.saxutils import escape as xml_escape
@@ -24,7 +25,7 @@ from config_loader import (
     get_vm_by_role, get_vms,
 )
 from core import ownership
-from utils.powershell_runner import run_ps, run_ps_json
+from utils.powershell_runner import run_ps, run_ps_json, ps_quote
 from utils.logger import get_logger
 
 log = get_logger("hyperv_manager")
@@ -35,7 +36,6 @@ SERVER_ISO     = get_server_iso()
 WIN11_ISO      = get_win11_iso()
 SWITCH_NAME    = get_internal_switch()
 UPLINK_ID      = get_uplink_switch_id()
-ADMIN_PASS     = get_admin_password()
 ROUTER_VM      = get_router_name()
 DC_VM          = get_dc_name()
 WORKSTATION_VM = get_workstation_name()
@@ -102,7 +102,7 @@ def _role_of(vm_name: str) -> str:
 
 def _unattend_xml(computer_name: str, image_index: int) -> str:
     """UEFI/GPT unattended install + local Administrator, no OOBE prompts."""
-    pw    = xml_escape(ADMIN_PASS)
+    pw    = xml_escape(get_admin_password())
     wcm   = 'xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State"'
     ident = 'processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"'
     return f"""<?xml version="1.0" encoding="utf-8"?>
@@ -178,10 +178,14 @@ def _unattend_path(vm_name: str) -> str:
     return os.path.join(UNATTEND_DIR, vm_name, "autounattend.xml")
 
 
-def generate_unattend_files():
-    """Write one answer file per core VM (the password is in them: gitignored, build-time only)."""
+def generate_unattend_files(only=None):
+    """
+    Write an answer file for each of `only` (default: every core VM) that does not exist yet.
+    The administrator password is in them, so they are gitignored, short-lived, and deleted
+    again by finalize_install() once the VM is installed (an existing VM never gets one rewritten).
+    """
     create_unattend_directory()
-    for vm in CORE_VMS:
+    for vm in [n for n in (only or CORE_VMS) if not _vm_record(n)]:
         _, _, idx = _install_profile(_role_of(vm))
         path = _unattend_path(vm)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -234,7 +238,8 @@ def _switch_record(name: str):
     return run_ps_json(
         f'Get-VMSwitch -Name "{name}" -ErrorAction SilentlyContinue | '
         f'Select-Object Name, @{{N="SwitchType";E={{"$($_.SwitchType)"}}}}, '
-        f'@{{N="Owned";E={{{ownership.ps_owned()}}}}}',
+        f'@{{N="Id";E={{"$($_.Id)"}}}}, '
+        f'@{{N="Owned";E={{{ownership.ps_switch_owned()}}}}}',
         timeout=60)
 
 
@@ -251,12 +256,14 @@ def create_lab_switch():
                 f"Switch '{SWITCH_NAME}' exists as {existing.get('SwitchType')}, not Private; "
                 f"run 'destroy' and rebuild.")
         log.info(f"[SWITCH] Private switch exists: {SWITCH_NAME}")
-        ownership.record("switch", SWITCH_NAME, type="Private")
+        # Owned by manifest GUID even if a host reboot cleared its Notes: put the tag back.
+        run_ps(f'Set-VMSwitch -Name "{SWITCH_NAME}" -Notes "{ownership.note("switch")}"', timeout=60)
+        ownership.record("switch", SWITCH_NAME, type="Private", id=str(existing.get("Id", "")).lower())
         return
     log.info(f"[SWITCH] Creating PRIVATE switch: {SWITCH_NAME}")
-    run_ps(f'New-VMSwitch -Name "{SWITCH_NAME}" -SwitchType Private -Notes "{ownership.note("switch")}" | Out-Null',
-           timeout=120)
-    ownership.record("switch", SWITCH_NAME, type="Private")
+    sid = run_ps(f'$sw = New-VMSwitch -Name "{SWITCH_NAME}" -SwitchType Private -Notes "{ownership.note("switch")}"; '
+                 f'"$($sw.Id)"', return_output=True, timeout=120)
+    ownership.record("switch", SWITCH_NAME, type="Private", id=(sid or "").strip().splitlines()[-1].lower())
     log.info(f"[SWITCH] Created: {SWITCH_NAME}")
 
 
@@ -277,8 +284,8 @@ def vm_record(name: str):
 
 def _cred_block(user: str = "Administrator"):
     return f"""
-$sp   = ConvertTo-SecureString "{ADMIN_PASS}" -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential ("{user}", $sp)"""
+$sp   = ConvertTo-SecureString {ps_quote(get_admin_password())} -AsPlainText -Force
+$cred = New-Object System.Management.Automation.PSCredential ({ps_quote(user)}, $sp)"""
 
 
 def _vm_has_matching_data_disk(name: str, disk_prefix: str) -> bool:
@@ -525,6 +532,20 @@ def finalize_install(vm_name: str):
     run_ps(f'Get-VMDvdDrive -VMName "{vm_name}" | Where-Object {{ $_.Path }} | Set-VMDvdDrive -Path $null',
            timeout=120)
     log.info(f"[MEDIA] Ejected install media from {vm_name}")
+    remove_install_secrets(vm_name)
+
+
+def remove_install_secrets(vm_name: str):
+    """Delete the answer file and the answer-file ISO (both hold the administrator password)."""
+    iso = os.path.join(LAB_ROOT, vm_name, f"{vm_name}_unattend.iso")
+    xml_dir = os.path.join(UNATTEND_DIR, vm_name)
+    for path in (iso, xml_dir):
+        ownership.assert_inside_project(path)
+    if os.path.isfile(iso):
+        os.remove(iso)
+    if os.path.isdir(xml_dir):
+        shutil.rmtree(xml_dir, ignore_errors=True)
+    log.info(f"[MEDIA] Removed the answer file and answer-file ISO for {vm_name}")
 
 
 def start_all_vms(first_boot: bool = True, names=None):

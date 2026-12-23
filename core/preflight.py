@@ -16,6 +16,7 @@ from config_loader import (
     get_internal_switch, get_uplink_switch_id, get_uplink_switch_name,
     get_network_config, get_preflight_config, is_within_project,
 )
+import config_loader as cl
 from core import ownership
 from utils.powershell_runner import run_ps_json
 from utils.logger import get_logger
@@ -41,7 +42,7 @@ $registered = @(Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msv
     -Filter "Caption='Virtual Machine'" -ErrorAction SilentlyContinue | ForEach-Object {
     [pscustomobject]@{ Name = $_.ElementName; Health = [int]$_.HealthState } })
 $switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | ForEach-Object {
-    [pscustomobject]@{ Name = $_.Name; Id = "$($_.Id)"; Type = "$($_.SwitchType)"; Owned = __OWNED__ } })
+    [pscustomobject]@{ Name = $_.Name; Id = "$($_.Id)"; Type = "$($_.SwitchType)"; Owned = __SWITCH_OWNED__ } })
 $ips  = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
 $nats = @(Get-NetNat -ErrorAction SilentlyContinue | ForEach-Object { $_.InternalIPInterfaceAddressPrefix })
@@ -70,7 +71,9 @@ def host_facts() -> dict:
     Privacy: the Notes of VMs/switches are NOT read back; only an 'Owned'
     yes/no computed on the host, so other labs' notes never enter our logs.
     """
-    facts = run_ps_json(_HOST_FACTS_PS.replace("__OWNED__", ownership.ps_owned()), timeout=120) or {}
+    script = _HOST_FACTS_PS.replace("__SWITCH_OWNED__", ownership.ps_switch_owned()) \
+                           .replace("__OWNED__", ownership.ps_owned())
+    facts = run_ps_json(script, timeout=120) or {}
     for key in ("vms", "registered", "switches", "ips", "nats"):
         facts[key] = _as_list(facts.get(key))
     return facts
@@ -155,7 +158,9 @@ def check_switches(facts) -> list[Check]:
     if sw is None:
         out.append(Check(f"Switch {name}", "PASS", "free to create (Private)"))
     elif not sw.get("Owned"):
-        out.append(Check(f"Switch {name}", "FAIL", "exists and is NOT owned by this lab; it will not be touched"))
+        out.append(Check(f"Switch {name}", "FAIL",
+                         "exists and is NOT owned by this lab; it will not be touched. If this lab built it "
+                         "(a host reboot clears switch notes), run 'python main.py doctor' to re-adopt it"))
     elif sw.get("Type") != "Private":
         out.append(Check(f"Switch {name}", "FAIL", f"exists as {sw.get('Type')}; must be Private (run 'destroy' first)"))
     else:
@@ -190,6 +195,53 @@ def check_subnet_overlap(facts) -> Check:
     return Check(f"Lab subnet {subnet} free on host", "PASS")
 
 
+def check_credentials(facts, vm_names: list[str]) -> Check:
+    """Lab passwords: generated and stored, literal in the config (warn), or a lab that predates them (fail)."""
+    from core import credentials
+    explicit = cl.explicit_password_settings()
+    have = credentials.exists()
+    owned = [v["Name"] for v in facts.get("vms", []) if v["Name"] in vm_names and v.get("Owned")]
+    if cl.generated_credential_keys() and not have and owned:
+        return Check("Lab credentials", "FAIL",
+                     f"{', '.join(owned)} already exist but no generated passwords are stored (the lab was built "
+                     "with the old built-in password). Run 'python main.py destroy' and build again, or put the "
+                     "password the lab was built with in the config.")
+    if explicit:
+        return Check("Lab credentials", "WARN",
+                     "literal password(s) in the config (" + ", ".join(explicit) + "); they are public if the "
+                     'config is committed. Use "@generate" for per-build passwords.')
+    if have:
+        return Check("Lab credentials", "PASS", f"generated, stored in {os.path.relpath(credentials.store_path(), PROJECT_ROOT)}")
+    return Check("Lab credentials", "PASS", "will be generated at build (never stored in the config or git)")
+
+
+def check_secrets_ignored() -> Check:
+    """The credentials folder must be covered by .gitignore, or a stray `git add .` publishes it."""
+    gitignore = PROJECT_ROOT / ".gitignore"
+    folder = str(cl.get_paths().get("secrets_dir", ".secrets")).strip("/\\")
+    if not (PROJECT_ROOT / ".git").exists():
+        return Check("Credentials folder is gitignored", "PASS", "not a git checkout")
+    lines = [ln.strip().strip("/") for ln in gitignore.read_text(encoding="utf-8").splitlines()] if gitignore.exists() else []
+    if folder in lines:
+        return Check("Credentials folder is gitignored", "PASS", f"{folder}/ is listed in .gitignore")
+    return Check("Credentials folder is gitignored", "FAIL", f"add '{folder}/' to .gitignore before building")
+
+
+def check_media_age(max_days: int = 365, now: float | None = None) -> list[Check]:
+    """Evaluation images go stale; an old one can install already expired. Warn, never fail."""
+    import time
+    now = time.time() if now is None else now
+    out = []
+    for label, iso in (("Server ISO", get_server_iso()), ("Windows 11 ISO", get_win11_iso())):
+        if os.path.isfile(iso):
+            age = int((now - os.path.getmtime(iso)) // 86400)
+            if age > max_days:
+                out.append(Check(f"{label} age", "WARN",
+                                 f"the file is {age} days old; an old evaluation image can come up already expired "
+                                 "(the VM then powers off hourly). A current download is safer."))
+    return out
+
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 def run_checks(facts: dict | None = None, vm_names: list[str] | None = None,
@@ -201,7 +253,9 @@ def run_checks(facts: dict | None = None, vm_names: list[str] | None = None,
     headroom = cfg["ram_headroom_gb"] if ram_headroom_gb is None else ram_headroom_gb
     checks = [check_hyperv(facts)]
     checks += check_media()
+    checks += check_media_age()
     checks += [check_disk(cfg["min_free_gb"]), check_ram(facts, vm_names, headroom)]
+    checks += [check_credentials(facts, vm_names), check_secrets_ignored()]
     checks += check_vm_specs()
     checks += check_vm_collisions(facts, vm_names)
     checks += check_switches(facts)

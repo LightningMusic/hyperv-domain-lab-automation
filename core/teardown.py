@@ -54,7 +54,7 @@ def print_plan(plan: dict) -> None:
         print(f"    - remove switch    {s}")
     print(f"    - delete folder    {get_lab_root()}  (VM disks, only inside the project)")
     print(f"    - delete generated {get_unattend_dir()}  (answer files)")
-    print("    - clear            state/manifest.json and the build checkpoint")
+    print("    - clear            state/manifest.json, the build checkpoint and the generated lab passwords")
     for line in plan["skipped"]:
         print(f"    ! {line}")
     for g in plan["ghosts"]:
@@ -119,6 +119,8 @@ def _clean_generated(skipped_any: bool) -> None:
         if not any(lab_root.iterdir()):
             lab_root.rmdir()
     ownership.clear()
+    from core import credentials
+    credentials.clear()                      # the passwords belong to the lab that is now gone
     from utils.checkpoint import reset_state
     reset_state()
 
@@ -144,6 +146,69 @@ def teardown(dry_run: bool = False, assume_yes: bool = False, input_fn=input) ->
     _clean_generated(skipped_any=bool(plan["skipped"]))
     print("  Lab removed.\n")
     return plan
+
+
+# ── Re-adopting this lab's own switch after its Notes were cleared ───────────
+# Hyper-V clears a virtual switch's Notes on a host reboot.  Builds made after the
+# manifest started recording switch GUIDs are immune; this repairs older ones (and any
+# lab whose manifest was lost) - but only when it is certain the switch is ours.
+
+def plan_switch_adoption(info: dict | None) -> tuple[bool, str]:
+    """May we re-adopt the untagged, same-name switch described by `info`?  Pure."""
+    if not info:
+        return False, "there is no such switch"
+    if info.get("Owned"):
+        return False, "it is already owned by this lab; nothing to do"
+    if info.get("Type") != "Private":
+        return False, f"it is a {info.get('Type')} switch, not the Private switch this lab creates"
+    vms = info.get("Vms") or []
+    if not vms:
+        return False, "no lab VM is attached to it, so there is no evidence it is ours; delete or rename it yourself if it is stale"
+    foreign = [v["Name"] for v in vms if not v.get("Owned")]
+    if foreign:
+        return False, "VMs that are not ours are attached to it: " + ", ".join(foreign)
+    return True, "it is Private and every VM attached to it is ours (" + ", ".join(v["Name"] for v in vms) + ")"
+
+
+def _switch_adoption_facts() -> dict | None:
+    name = get_internal_switch()
+    ownership.assert_switch_allowed(name)
+    q = ownership.ps_switch_owned("$sw")
+    vm_owned = ownership.ps_owned("$v")
+    return run_ps_json(f"""
+$sw = Get-VMSwitch -Name "{name}" -ErrorAction SilentlyContinue
+if ($sw) {{
+    $names = @(Get-VMNetworkAdapter -All -ErrorAction SilentlyContinue |
+        Where-Object {{ -not $_.IsManagementOs -and $_.SwitchName -eq "{name}" -and $_.VMName }} |
+        ForEach-Object {{ $_.VMName }} | Sort-Object -Unique)
+    $rows = @(foreach ($n in $names) {{ $v = Get-VM -Name $n -ErrorAction SilentlyContinue
+        [pscustomobject]@{{ Name = $n; Owned = [bool]($v -and {vm_owned}) }} }})
+    [pscustomobject]@{{ Id = "$($sw.Id)"; Type = "$($sw.SwitchType)"; Owned = {q}; Vms = $rows }}
+}}
+""", timeout=90)
+
+
+def adopt_untagged_switch(assume_yes: bool = False, input_fn=input) -> bool:
+    """Re-tag and re-record this lab's switch if (and only if) plan_switch_adoption says it is ours."""
+    name = get_internal_switch()
+    info = _switch_adoption_facts()
+    if info and not isinstance(info.get("Vms"), list):
+        info["Vms"] = [info["Vms"]] if info.get("Vms") else []
+    ok, why = plan_switch_adoption(info)
+    if not ok:
+        print(f"\n  Switch {name}: not adopting - {why}.\n")
+        return False
+    print(f"\n  Switch {name} lost its ownership note (a host reboot does that), but {why}.")
+    print("  Re-tagging it as this lab's switch and recording its GUID in state/manifest.json.")
+    if not assume_yes and input_fn("  Type 'yes' to continue: ").strip().lower() != "yes":
+        print("  Cancelled.\n")
+        return False
+    ownership.assert_switch_allowed(name)
+    run_ps(f'Set-VMSwitch -Name "{name}" -Notes "{ownership.note("switch")}"', timeout=60)
+    ownership.record("switch", name, type="Private", id=str(info["Id"]).lower())
+    log.info(f"[DOCTOR] Re-adopted switch {name} ({info['Id']})")
+    print("  Done.\n")
+    return True
 
 
 # ── Ghost VM records (registered in Hyper-V but their files are gone) ────────

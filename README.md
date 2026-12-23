@@ -18,8 +18,9 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | OUs, users, shares on a data volume, domain join, baseline GPO | Proven |
 | `preflight`, `destroy`, `doctor`, ownership/containment checks | Proven; covered by offline tests |
 | `verify` (compares the running lab with the config) | Written and unit-tested; **not yet run against a live lab** |
+| Per-build generated passwords (nothing secret in the config or git) | Written and unit-tested; **not yet run in a live build** |
 | Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
-| Security baseline (generated secrets, CIS/Microsoft GPOs, audit policy) | Planned |
+| Security baseline (CIS/Microsoft GPOs, audit policy, SMB hardening) | Planned |
 
 "Proven" means it ran end to end on a Hyper-V host and the result was inspected by hand.
 
@@ -44,9 +45,9 @@ and GPO settings all come from [`ACME_Automation_Steps.json`](ACME_Automation_St
 * Windows 10/11 **Pro or Enterprise** with **Hyper-V** enabled, virtualization on in the BIOS
 * An **elevated** prompt (the tool refuses to run otherwise); your account in *Hyper-V Administrators*
 * Python 3.10+ (developed and tested on 3.12)
-* About 18 GB of free RAM (the lab's VMs use 10 GB, plus 8 GB headroom for the host) and 120 GB of free
-  disk for the full lab. Both thresholds are in the config under `preflight`, and `preflight` tells you
-  exactly what is short
+* About 18 GB of free RAM (the lab's VMs use 10 GB, plus 8 GB headroom for the host) and 80 GB of free
+  disk (the full lab measured 38 GB on disk). Both thresholds are in the config under `preflight`, and
+  `preflight` tells you exactly what is short
 * Evaluation ISOs from the [Microsoft Evaluation Center](https://www.microsoft.com/evalcenter/),
   saved in `install_media/` (they are gitignored; see [install_media/README.md](install_media/README.md))
 
@@ -64,6 +65,7 @@ pip install -r requirements.txt
 
 python main.py preflight          # read-only audit of the host; changes nothing
 python main.py build              # stand the lab up (about 25-30 minutes, mostly OS installs)
+python main.py credentials        # show the passwords generated for this build
 python main.py verify             # check the running lab against the config
 python main.py destroy --dry-run  # preview teardown
 python main.py destroy            # remove the lab (asks you to type the ownership tag)
@@ -79,9 +81,10 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 | `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, GPO, final checks |
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
 | `verify` | Read-only probes inside the running VMs, compared with the config. Exits 1 on any failure. Never starts a VM |
+| `credentials` | Prints the generated lab passwords (the only command that ever shows them) |
 | `status` | The lab's VMs (only objects this tool owns) |
-| `destroy [--dry-run] [--yes]` | Removes the lab's VMs, switch, disks and generated files |
-| `doctor` | Clears broken ("ghost") VM records left behind by failed builds |
+| `destroy [--dry-run] [--yes]` | Removes the lab's VMs, switch, disks, generated files and generated passwords |
+| `doctor` | Repairs: clears broken ("ghost") VM records left by failed builds, and re-adopts the lab's own switch if a host reboot cleared its ownership note |
 | `reset` | Forgets the build checkpoint |
 | `rebuild` | `destroy`, then `build` |
 
@@ -96,7 +99,15 @@ preflight RAM headroom for one run.
 * **Only touches what it owns.** A VM or switch is acted on only if its name is in the config **and** its
   Hyper-V Notes carry the lab's ownership tag (`hvlab:<lab_id>`). The check runs on the host and returns
   only a yes/no, so other labs' notes never enter the logs. Anything else with a matching name is
-  reported and left alone. Created objects are also recorded in `state/manifest.json`.
+  reported and left alone. Created objects are also recorded in `state/manifest.json`, which also holds the
+  switch's GUID: Hyper-V clears a virtual switch's notes when the host reboots (VM notes survive), so a
+  switch counts as ours if it has the tag **or** its recorded GUID.
+* **No secrets in git.** `build` generates a random administrator password, a Directory Services restore-mode
+  password and one per lab user (readable, no characters that upset PowerShell/XML) into `.secrets/<lab>.json`,
+  which is gitignored and restricted to your Windows account. A resumed build reuses them; `destroy` removes
+  them; the answer-file ISO and XML that carry the administrator password are deleted as soon as each
+  install finishes; every known password is masked in logs. A literal password in the config still works
+  (e.g. fixed student accounts) but preflight warns that it is public once committed.
 * **Contained in its folder.** Every path in the config must resolve inside the project; disks are only
   ever deleted from inside it.
 * **Teardown is deliberate.** `--dry-run` shows the plan; the real run needs the ownership tag typed back.
@@ -152,8 +163,8 @@ install_media/             put the evaluation ISOs here (gitignored)
 
 ## Known limitations
 
-* The lab's passwords live in plaintext in the config and `unattended/*.xml` (a lab default). Generated
-  per-build secrets are the next security step.
+* A lab built before generated passwords existed (old built-in password) is refused by preflight; `destroy`
+  and rebuild it.
 * The built-in Administrator is not renamed, and drive mappings and wallpaper are not applied: the tool
   signs in as that account, and real drive maps need Group Policy Preferences.
 * The GPO is a small baseline (account policy, logon banner, inactivity timeout), not a full CIS / Microsoft

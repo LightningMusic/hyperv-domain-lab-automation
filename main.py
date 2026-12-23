@@ -9,8 +9,10 @@ Usage: python main.py [command] [--dry-run] [--yes] [--only router] [--ram-headr
   status      show this lab's VMs (only objects this tool owns)
   destroy     remove the lab (only objects this tool owns)
   verify      read-only check of the RUNNING lab against the config; exit 1 on any failure
+  credentials show the generated lab passwords (from .secrets/, never from git)
   rebuild     destroy, then build
-  doctor      clear broken VM records left behind by failed builds
+  doctor      repair: clear broken VM records left by failed builds, and re-adopt this
+              lab's switch if a host reboot cleared its ownership note
   reset       forget the build checkpoint
 
 With no command, an interactive prompt opens.
@@ -28,7 +30,7 @@ from utils.powershell_runner import run_ps, require_admin
 from utils.checkpoint        import reset_state
 from core.environment_builder import build_lab, reset_build
 from core.preflight           import run_preflight
-from core.teardown            import teardown, remove_ghost_records
+from core.teardown            import teardown, remove_ghost_records, adopt_untagged_switch
 from core                     import ownership
 
 
@@ -52,6 +54,23 @@ def cmd_verify(opts):
     print("\n✅ Verify (read-only; checks the running lab against the config)\n")
     from core.verify import run_verify, print_report
     return 0 if print_report(run_verify()) else 1
+
+
+def cmd_credentials(opts):
+    from core import credentials
+    try:
+        stored = credentials.all_credentials()
+    except credentials.CredentialsError as e:
+        print(f"\n{e}\n")
+        return 1
+    labels = {"admin_password": "Administrator (local and domain)",
+              "safe_mode_password": "Directory Services Restore Mode"}
+    print(f"\n🔑 Lab credentials (stored in {credentials.store_path()}; never in git)\n")
+    for key, pw in stored.items():
+        label = labels.get(key) or (f"AD user {key.split(':', 1)[1]}" if key.startswith("user:") else key)
+        print(f"  {label:<36} {pw}")
+    print("\n  Do not paste these into chats, tickets or screenshots.\n")
+    return 0
 
 
 def cmd_destroy(opts):
@@ -84,6 +103,7 @@ if (-not $vms) {{
 def cmd_doctor(opts):
     print("\n🩺 Doctor\n")
     remove_ghost_records(assume_yes=opts.yes)
+    adopt_untagged_switch(assume_yes=opts.yes)
 
 
 def cmd_reset(opts):
@@ -97,6 +117,7 @@ DISPATCH = {
     "preflight": cmd_preflight,
     "build":     cmd_build,
     "verify":    cmd_verify,
+    "credentials": cmd_credentials,
     "status":    cmd_status,
     "destroy":   cmd_destroy,
     "rebuild":   cmd_rebuild,

@@ -4,9 +4,6 @@ Pre-run and post-run validation checks.
 """
 import shutil
 from utils.powershell_runner import run_ps
-from config_loader import get_admin_password
-
-ADMIN_PASS = get_admin_password()
 
 from typing import Optional
 

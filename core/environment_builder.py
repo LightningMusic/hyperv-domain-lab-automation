@@ -19,6 +19,7 @@ from core.hyperv_manager import (
     exec_in_vm,
     license_problems,
 )
+from core                     import credentials
 from core.preflight           import run_preflight
 from core.network_config      import configure_networking, configure_router, verify_router, renew_dhcp
 from core.validators          import is_domain_joined, gpo_applied
@@ -70,6 +71,11 @@ def _run_phase(title: str, func):
 
 
 # ── Individual phases ─────────────────────────────────────────────────────────
+
+def ensure_credentials():
+    # The one place lab passwords are created (see core/credentials.py); resumes reuse them.
+    credentials.ensure()
+
 
 def deploy_vms():
     create_lab_directory()
@@ -131,7 +137,7 @@ def _router_only_phases(ram_headroom_gb):
 
     def deploy():
         create_lab_directory()
-        generate_unattend_files()
+        generate_unattend_files(only=[ROUTER_VM])
         create_lab_switch()
         create_router_vm()
         start_all_vms(names=[ROUTER_VM])
@@ -139,6 +145,7 @@ def _router_only_phases(ram_headroom_gb):
 
     return [
         ("Validation (router only)", validate),
+        ("Credentials",              ensure_credentials),
         ("Router Deployment",        deploy),
         ("Router Networking",        configure_router),
         ("Router Verification",      verify_router),
@@ -156,6 +163,7 @@ def build_lab(only: str | None = None, ram_headroom_gb: int | None = None):
         print("\n🚀 FULL LAB DEPLOYMENT STARTED\n")
         phases = [
             ("Validation",        lambda: run_preflight(ram_headroom_gb=ram_headroom_gb)),
+            ("Credentials",       ensure_credentials),
             ("VM Deployment",     deploy_vms),
             ("Infrastructure",    configure_infrastructure),
             ("Domain Join",       join_domain_phase),
@@ -169,6 +177,9 @@ def build_lab(only: str | None = None, ram_headroom_gb: int | None = None):
     total = time.time() - start
     mins, secs = divmod(int(total), 60)
     print(f"\n🎉 LAB DEPLOYMENT COMPLETE  (total: {mins}m {secs}s)\n")
+    if credentials.exists():
+        print("   Lab passwords were generated for this build and are NOT in the config or in git.\n"
+              "   Show them with:  python main.py credentials\n")
 
 
 def reset_build():

@@ -1,12 +1,11 @@
 import ipaddress
 
 from core.hyperv_manager import exec_in_vm
-from config_loader import get_dhcp_config, get_dc_name, get_admin_password
+from config_loader import get_dhcp_config, get_dc_name
 from utils.logger import get_logger
 
 log       = get_logger("dhcp_config")
 DC_VM     = get_dc_name()
-ADMIN_PASS= get_admin_password()
 
 def _run_on_dc(ps):
     return exec_in_vm(DC_VM, ps, return_output=True)

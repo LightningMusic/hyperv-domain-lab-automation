@@ -64,6 +64,34 @@ def ps_owned(var: str = "$_") -> str:
     return rf"[bool]({var}.Notes -match '^{re.escape(tag())}(\s|$)')"
 
 
+_GUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+
+def known_switch_ids() -> list[str]:
+    """GUIDs of the switches this tool recorded creating (manifest), validated before use."""
+    ids = []
+    for key, entry in entries().items():
+        if key.startswith("switch:") and _GUID.match(str(entry.get("id", ""))):
+            ids.append(str(entry["id"]).lower())
+    return ids
+
+
+def ps_switch_owned(var: str = "$_") -> str:
+    """
+    Like ps_owned, for virtual SWITCHES.  Hyper-V does not keep a switch's Notes across a
+    host reboot (VM notes survive; switch notes were observed to be cleared), so a switch is
+    ours if it carries the tag OR its GUID is one we recorded in the manifest when we created
+    it.  A different switch that someone later gives the same name has a different GUID and
+    is still foreign.  Evaluated on the host; only a yes/no comes back.
+    """
+    by_note = rf"{var}.Notes -match '^{re.escape(tag())}(\s|$)'"
+    ids = known_switch_ids()
+    if not ids:
+        return f"[bool]({by_note})"
+    listed = ",".join(f"'{i}'" for i in ids)
+    return f"[bool](({by_note}) -or ({var}.Id.ToString().ToLower() -in @({listed})))"
+
+
 # ── Allowlists ────────────────────────────────────────────────────────────────
 
 def lab_vm_names() -> list[str]:

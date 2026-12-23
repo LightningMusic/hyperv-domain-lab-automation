@@ -106,10 +106,8 @@ def get_environment():
 def get_domain_config():
     env = get_environment()
     return {
-        "name":               env.get("domain_name",        "ad.acme.edu"),
-        "netbios":            env.get("netbios_name",        "ACME"),
-        "admin_password":     env.get("admin_password",      "Password123!"),
-        "safe_mode_password": env.get("safe_mode_password",  "Password123!"),
+        "name":    env.get("domain_name",  "ad.acme.edu"),
+        "netbios": env.get("netbios_name", "ACME"),
     }
 
 
@@ -117,12 +115,57 @@ def get_network_config():
     return get_environment().get("network", {})
 
 
+# --------------------------------------------------------------- PASSWORDS ---
+# Passwords are generated per build and stored in .secrets/ (see core/credentials.py).
+# A literal value in the config still works; "@generate" or a missing field means generated.
+
+GENERATE = "@generate"
+
+
+def _is_generated(raw) -> bool:
+    return raw is None or str(raw).strip() in ("", GENERATE)
+
+
+def _resolve_password(raw, key: str) -> str:
+    if _is_generated(raw):
+        from core import credentials
+        return credentials.get(key)
+    from utils.powershell_runner import register_secret
+    register_secret(raw)
+    return str(raw)
+
+
 def get_admin_password():
-    return get_environment().get("admin_password", "Password123!")
+    return _resolve_password(get_environment().get("admin_password"), "admin_password")
 
 
 def get_safe_mode_password():
-    return get_environment().get("safe_mode_password", "Password123!")
+    return _resolve_password(get_environment().get("safe_mode_password"), "safe_mode_password")
+
+
+def get_user_password(user: dict) -> str:
+    return _resolve_password(user.get("password"), f"user:{user['username']}")
+
+
+def generated_credential_keys() -> list:
+    """Credential keys (see core/credentials.py) that the config asks to have generated."""
+    env = get_environment()
+    keys = [f for f in ("admin_password", "safe_mode_password") if _is_generated(env.get(f))]
+    keys += [f"user:{u['username']}" for u in get_users() if _is_generated(u.get("password"))]
+    return keys
+
+
+def explicit_password_settings() -> list:
+    """Config fields that hold a LITERAL password (these are public if the config is committed)."""
+    found = []
+    env = get_environment()
+    for field in ("admin_password", "safe_mode_password"):
+        if not _is_generated(env.get(field)):
+            found.append(f"environment.{field}")
+    for u in load_config().get("active_directory", {}).get("users", []):
+        if not _is_generated(u.get("password")):
+            found.append(f"user {u.get('username')}")
+    return found
 
 
 # --------------------------------------------------------------- HYPER-V ---
@@ -153,7 +196,7 @@ def get_uplink_switch_id():
 def get_preflight_config():
     cfg = load_config().get("preflight", {})
     return {
-        "min_free_gb":     int(cfg.get("min_free_gb", 120)),
+        "min_free_gb":     int(cfg.get("min_free_gb", 80)),
         "ram_headroom_gb": int(cfg.get("ram_headroom_gb", 8)),
     }
 
