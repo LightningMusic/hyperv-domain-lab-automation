@@ -1,220 +1,165 @@
 # Hyper-V Domain Lab Automation
 
-## 🚀 Overview
+A Python + PowerShell tool that builds a small, all-Windows **Active Directory lab** ("ACME")
+on Hyper-V from one JSON file: unattended OS installs, a NAT router, a domain controller with
+DNS and DHCP, a domain-joined Windows 11 workstation, users, shares and a baseline GPO. It can
+audit the host before building, verify the result afterwards, and tear everything down safely.
 
-This project is a **Python-based infrastructure automation tool** that builds a complete **Active Directory domain lab environment** from scratch using **Microsoft Hyper-V**.
+It is built to be **safe to run on a machine you care about**: the lab lives on a private
+virtual switch, never changes the host's network, and only ever touches objects it created.
 
-Instead of manually configuring virtual machines and services, this system automates the entire deployment process—from virtual hardware creation to domain configuration, security policies, and workstation integration.
+## Status
 
-The result is a **fully functional enterprise-style network environment** that can be deployed or destroyed in minutes.
+| Area | State |
+|---|---|
+| Unattended install of Server 2022 (router, DC) and Windows 11 (workstation) | Proven on real VMs |
+| Router with NAT to the internet (RRAS, uplink through Hyper-V's Default Switch) | Proven; a lab client reaches the internet through it |
+| AD forest, DNS (forwarders, reverse zone), DHCP (authorized scope, reservation) | Proven |
+| OUs, users, shares on a data volume, domain join, baseline GPO | Proven |
+| `preflight`, `destroy`, `doctor`, ownership/containment checks | Proven; covered by offline tests |
+| `verify` (compares the running lab with the config) | Written and unit-tested; **not yet run against a live lab** |
+| Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
+| Security baseline (generated secrets, CIS/Microsoft GPOs, audit policy) | Planned |
 
----
+"Proven" means it ran end to end on a Hyper-V host and the result was inspected by hand.
 
-## 🎯 Key Features
-
-* 🔧 Fully automated **Hyper-V infrastructure deployment**
-* 🌐 Automatic **virtual networking and NAT routing**
-* 🖥️ Builds **Windows Server 2022 domain controller**
-* 💻 Deploys **Windows 11 workstation**
-* 🧠 Configures **Active Directory, DNS, and DHCP**
-* 👥 Creates **users, groups, and organizational units**
-* 📂 Deploys **shared folders and drive mappings**
-* 🔐 Applies **Group Policy security configurations**
-* 🔁 One-command **lab teardown and cleanup**
-* 🐧 Supports **Linux-based web server integration (Ubuntu)**
-
----
-
-## 🏗️ What This Project Builds
-
-When executed, the automation pipeline creates:
-
-* A virtual switch
-* A router VM with NAT
-* A domain controller (Active Directory, DNS, DHCP)
-* A workstation joined to the domain
-* A structured Active Directory environment
-* Shared network resources
-* Enterprise-style security policies
-
----
-
-## 🧱 Project Structure
+## What it builds
 
 ```
-Lab Deployment
-│
-├── ACME_Automation_Steps.json
-├── config_loader.py
-├── main.py
-├── destroy_lab.ps1
-├── Project-Overview.txt
-│
-├── core
-│   ├── backup_manager.py
-│   ├── dns_manager.py
-│   ├── hyperv_manager.py
-│   ├── linux_manager.py
-│   ├── network_config.py
-│   ├── orchestrator.py
-│   ├── progress_tracker.py
-│   ├── storage_manager.py
-│   ├── validators.py
-│   ├── vm_creator.py
-│
-├── domain
-│   ├── ad_installer.py
-│   ├── dhcp_config.py
-│   ├── dhcp_reservations.py
-│   ├── dns_records.py
-│   ├── ou_manager.py
-│   ├── user_manager.py
-│
-├── infrastructure
-│   ├── domain_join.py
-│   ├── failure_simulator.py
-│   ├── gpo_manager.py
-│   ├── shares.py
-│
-├── utils
-│   ├── checkpoint.py
-│   ├── logger.py
-│   ├── powershell_runner.py
-│   ├── ssh_runner.py
-│
-├── install_media
-├── LabVMs
-├── logs
-└── unattended
+ host ── Default Switch ──[Uplink]  AcmeRtr01 (Server 2022 Core, RRAS NAT)  [Lab]──┐
+         (Hyper-V's own NAT)        192.168.4.1                                    │
+                                                                                   │  AcmeBusiness
+        ┌──────────────────────────────────────────────────────────────────────────┘  (PRIVATE switch,
+        │                                                                              no host adapter)
+   AcmePDC01  Server 2022 (desktop)          AcmeWks1001  Windows 11 Enterprise
+   192.168.4.3  AD DS, DNS, DHCP, file       DHCP lease 192.168.4.100, domain-joined
+   shares on a separate data disk (E:)
 ```
 
----
+Domain `ad.acme.edu` (NetBIOS `ACME`), subnet `192.168.4.0/24`; OUs, users, shares, DHCP scope
+and GPO settings all come from [`ACME_Automation_Steps.json`](ACME_Automation_Steps.json).
 
-## ⚙️ Requirements
+## Requirements
 
-* Windows 10/11 Pro or Enterprise
-* **Hyper-V enabled**
-* Python 3.10+
-* Administrator privileges
-* Virtualization enabled in BIOS
+* Windows 10/11 **Pro or Enterprise** with **Hyper-V** enabled, virtualization on in the BIOS
+* An **elevated** prompt (the tool refuses to run otherwise); your account in *Hyper-V Administrators*
+* Python 3.10+ (developed and tested on 3.12)
+* About 18 GB of free RAM (the lab's VMs use 10 GB, plus 8 GB headroom for the host) and 120 GB of free
+  disk for the full lab. Both thresholds are in the config under `preflight`, and `preflight` tells you
+  exactly what is short
+* Evaluation ISOs from the [Microsoft Evaluation Center](https://www.microsoft.com/evalcenter/),
+  saved in `install_media/` (they are gitignored; see [install_media/README.md](install_media/README.md))
 
----
+> **Evaluation ISOs expire.** An old Windows 11 evaluation image comes up already expired and Windows
+> then powers the VM off about hourly. The final validation checks each VM's license and says so; use a
+> current ISO.
 
-## 📦 Installation
+## Quick start
 
-1. Clone the repository:
-
-```
-git clone https://github.com/YOUR_USERNAME/hyperv-domain-lab-automation.git
+```powershell
+git clone https://github.com/LightningMusic/hyperv-domain-lab-automation.git
 cd hyperv-domain-lab-automation
+python -m venv .venv ; .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+python main.py preflight          # read-only audit of the host; changes nothing
+python main.py build              # stand the lab up (about 25-30 minutes, mostly OS installs)
+python main.py verify             # check the running lab against the config
+python main.py destroy --dry-run  # preview teardown
+python main.py destroy            # remove the lab (asks you to type the ownership tag)
 ```
 
-2. Ensure Hyper-V is enabled:
+A failed build can simply be re-run: every step is idempotent and picks up where it stopped.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `preflight` | Read-only host audit: Hyper-V running, ISOs present, disk, RAM, VM specs meet OS minimums, no name/switch collisions, lab subnet free on the host |
+| `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, GPO, final checks |
+| `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
+| `verify` | Read-only probes inside the running VMs, compared with the config. Exits 1 on any failure. Never starts a VM |
+| `status` | The lab's VMs (only objects this tool owns) |
+| `destroy [--dry-run] [--yes]` | Removes the lab's VMs, switch, disks and generated files |
+| `doctor` | Clears broken ("ghost") VM records left behind by failed builds |
+| `reset` | Forgets the build checkpoint |
+| `rebuild` | `destroy`, then `build` |
+
+Run `python main.py` with no command for an interactive prompt. `--ram-headroom-gb N` overrides the
+preflight RAM headroom for one run.
+
+## Safety model
+
+* **Private by construction.** The lab switch is `Private`: no host adapter, no host IP, no host NAT,
+  nothing bridged to a physical NIC. Only the router reaches the internet, through its own second NIC on
+  Hyper-V's built-in Default Switch. The tool makes **no change to the host's network**.
+* **Only touches what it owns.** A VM or switch is acted on only if its name is in the config **and** its
+  Hyper-V Notes carry the lab's ownership tag (`hvlab:<lab_id>`). The check runs on the host and returns
+  only a yes/no, so other labs' notes never enter the logs. Anything else with a matching name is
+  reported and left alone. Created objects are also recorded in `state/manifest.json`.
+* **Contained in its folder.** Every path in the config must resolve inside the project; disks are only
+  ever deleted from inside it.
+* **Teardown is deliberate.** `--dry-run` shows the plan; the real run needs the ownership tag typed back.
+* **Secrets in logs are masked** (`ConvertTo-SecureString` arguments and unattend passwords).
+
+## How it works
+
+* **Unattended install:** per-VM `autounattend.xml` (UEFI/GPT layout, image index, computer name) is
+  packed into a small ISO with IMAPI2 and mounted next to the Windows media; the "press any key to boot
+  from DVD" prompt is answered through the Hyper-V keyboard. Media is ejected once the install finishes,
+  so a restarted VM can never boot back into Setup.
+* **Talking to guests:** PowerShell Direct over VMBus, so no guest networking is needed. A promoted domain
+  controller only accepts `ACME\Administrator`; the tool tries both forms and remembers which works.
+* **Reboots:** role installs (Routing, AD DS) and the domain join restart the guest *from the host* and wait
+  for the guest's boot time to change, rather than restarting inside a session the reboot would cut.
+* **NICs:** Hyper-V consistent device naming gives guest adapters stable names (`Lab`, `Uplink`).
+
+## Testing
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pyflakes core domain infrastructure utils tests config_loader.py main.py
+python -m unittest discover -s tests -t . -v
+```
+
+The tests are **offline** (no Hyper-V, no VMs): containment and ownership rules, teardown planning,
+preflight checks, the unattend XML, credential fallback, DHCP/DN logic, and the `verify` evaluators
+against canned guest output (with a mutation test for each kind of drift). Every PowerShell script the
+tool sends into a guest is also syntax-checked with PowerShell's own parser. GitHub Actions runs lint and
+the tests on every push and pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)). The live
+build and `verify` are run by hand on a Hyper-V host.
+
+## Project layout
 
 ```
-Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All
+main.py                    command-line entry point
+config_loader.py           config access; paths must stay inside the project
+ACME_Automation_Steps.json the lab definition (VMs, domain, OUs, users, shares, DHCP, GPO)
+core/
+  ownership.py             ownership tags, name allowlist, manifest, containment checks
+  preflight.py             read-only host audit
+  hyperv_manager.py        VM lifecycle, unattend ISOs, PowerShell Direct, reboots
+  network_config.py        router (RRAS NAT), DC and client networking
+  environment_builder.py   the build pipeline
+  verify.py                `verify`: probes + evaluators
+  teardown.py              `destroy` and `doctor`
+domain/                    AD install, DHCP, DNS records, OUs, users, DN helpers
+infrastructure/            domain join, shares, baseline GPO (+ storage/failure-simulator code, not yet wired)
+utils/                     PowerShell runner (secret masking, timeouts), logging, checkpoint
+tests/                     offline unit tests
+install_media/             put the evaluation ISOs here (gitignored)
 ```
 
-3. Place installation media:
+## Known limitations
 
-* Windows Server ISO → `install_media/`
-* Windows 11 ISO → `install_media/`
+* The lab's passwords live in plaintext in the config and `unattended/*.xml` (a lab default). Generated
+  per-build secrets are the next security step.
+* The built-in Administrator is not renamed, and drive mappings and wallpaper are not applied: the tool
+  signs in as that account, and real drive maps need Group Policy Preferences.
+* The GPO is a small baseline (account policy, logon banner, inactivity timeout), not a full CIS / Microsoft
+  baseline yet.
+* `AcmePDC02` (storage) is defined in the config but not built.
 
-⚠️ These files are **not included in the repository**
+## Disclaimer
 
----
-
-## ▶️ Usage
-
-Audit the host first (read-only, changes nothing), then build:
-
-```
-python main.py preflight
-python main.py build
-```
-
-This will:
-
-1. Create virtual infrastructure
-2. Configure networking and routing
-3. Deploy domain controller
-4. Configure Active Directory services
-5. Create users and policies
-6. Deploy workstation and join domain
-
----
-
-## 🧹 Cleanup
-
-Preview, then remove the lab:
-
-```
-python main.py destroy --dry-run
-python main.py destroy
-```
-
-Teardown only removes objects this tool created: a VM or switch is removed only if its
-name is in the config **and** it carries the lab's ownership tag in its Hyper-V Notes.
-Anything else on the host is reported and left alone. Disks are only deleted from inside
-this project folder.
-
----
-
-## 🧠 Architecture Highlights
-
-* **Modular Python design** for scalability
-* **PowerShell integration** for Hyper-V control
-* **Config-driven deployment** via JSON
-* **Enterprise best practices** (AGDLP, OU structure, GPOs)
-* **Single-folder lab design** for easy teardown
-* **Cross-platform capability** (Windows + Linux server)
-
----
-
-## 🔐 Security Concepts Demonstrated
-
-* Active Directory delegation
-* Group Policy enforcement
-* Account lockout and password policies
-* Network segmentation via virtual routing
-* Controlled resource access via security groups
-
----
-
-## 🧪 Use Cases
-
-* Cybersecurity lab environments
-* Active Directory practice
-* Red team / blue team simulations
-* IT training and certification prep
-* Infrastructure automation learning
-
----
-
-## ⚠️ Notes
-
-* ISO files and VM disks are excluded via `.gitignore`
-* Requires administrative privileges to execute
-* Designed for lab/testing environments only
-
----
-
-## 📈 Future Improvements
-
-* Web-based dashboard for deployment control
-* Automated attack simulation scenarios
-* Logging and monitoring enhancements
-* Multi-domain / forest support
-* Cloud integration (Azure / hybrid environments)
-
----
-
-## 👤 Author
-
-Developed as part of a cybersecurity and infrastructure automation project.
-
----
-
-## 📜 License
-
-This project is intended for educational and lab use.
+For lab and educational use. Evaluation software is subject to Microsoft's evaluation license terms.
