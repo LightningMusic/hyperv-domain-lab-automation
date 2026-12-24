@@ -223,6 +223,21 @@ def check_media_age(max_days: int = 365, now: float | None = None) -> list[Check
     return out
 
 
+def check_config() -> Check:
+    """The config file itself: consistent addresses, OU order, names that exist (core/config_check.py)."""
+    from core import config_check
+    issues = config_check.validate(cl.load_config())
+    errors = [i for i in issues if i.level == "ERROR"]
+    warns = [i for i in issues if i.level == "WARN"]
+    if errors:
+        shown = "; ".join(f"{i.where}: {i.message}" for i in errors[:3])
+        more = f" (+{len(errors) - 3} more; run 'python main.py validate')" if len(errors) > 3 else ""
+        return Check("Configuration", "FAIL", shown + more)
+    if warns:
+        return Check("Configuration", "WARN", "; ".join(f"{i.where}: {i.message}" for i in warns[:2]))
+    return Check("Configuration", "PASS", "consistent")
+
+
 def check_golden(vm_names: list[str]) -> list[Check]:
     """Golden images (core/golden.py): nothing to report while they are off."""
     from core import golden
@@ -252,7 +267,7 @@ def run_checks(facts: dict | None = None, vm_names: list[str] | None = None,
     vm_names = list(vm_names or CORE_VMS)
     cfg = get_preflight_config()
     headroom = cfg["ram_headroom_gb"] if ram_headroom_gb is None else ram_headroom_gb
-    checks = [check_hyperv(facts)]
+    checks = [check_config(), check_hyperv(facts)]
     checks += check_media()
     checks += check_media_age()
     checks += [check_disk(cfg["min_free_gb"]), check_ram(facts, vm_names, headroom)]

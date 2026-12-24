@@ -3,6 +3,7 @@ main.py - ACME Hyper-V Lab Automation
 
 Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--no-wait] [--only router] [--ram-headroom-gb N]
 
+  validate    check the config file for mistakes (addresses, OU order, names); reads no host
   preflight   read-only audit of the host; changes nothing
   build       stand the lab up (runs preflight first); --only router builds just
               the switch + router VM + NAT as a smoke test
@@ -60,6 +61,13 @@ def cmd_preflight(opts):
 def cmd_build(opts):
     build_lab(only=getattr(opts, "only", None),
               ram_headroom_gb=getattr(opts, "ram_headroom_gb", None))
+
+
+def cmd_validate(opts):
+    print("\n📋 Validate the configuration (reads the config file only)\n")
+    from core import config_check
+    import config_loader
+    return 0 if config_check.print_report(config_check.validate(config_loader.load_config())) else 1
 
 
 def cmd_verify(opts):
@@ -201,6 +209,7 @@ def cmd_reset(opts):
 
 
 DISPATCH = {
+    "validate":  cmd_validate,
     "preflight": cmd_preflight,
     "build":     cmd_build,
     "verify":    cmd_verify,
