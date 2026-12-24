@@ -5,23 +5,52 @@ so the tool works regardless of where it is cloned or what CWD is set to.
 """
 
 import json
+import re
+from contextlib import contextmanager
 from pathlib import Path
 
 # Project root = directory containing this file
 PROJECT_ROOT = Path(__file__).resolve().parent
 
-# Config is always next to this file
+# The default lab's config is always next to this file.  More labs on the same host each have a config
+# of their own in labs/<lab>.json (see core/labs.py); `--lab NAME` / `--config PATH` pick which one a
+# command works on.  Everything below reads the ACTIVE config.
 CONFIG_PATH = PROJECT_ROOT / "ACME_Automation_Steps.json"
+LABS_DIRNAME = "labs"
 
+_LAB_NAME = re.compile(r"^[a-z][a-z0-9-]{0,7}$")        # the same shape as hyperv.lab_id
+
+_active_path = CONFIG_PATH
 _cache = None
+
+
+class ConfigError(ValueError):
+    """The configuration asks for something this tool refuses to do."""
+
+
+def valid_lab_name(name) -> bool:
+    return bool(_LAB_NAME.match(str(name)))
+
+
+def labs_dir() -> Path:
+    """Where the configs of the additional labs live (gitignored: they are per host)."""
+    return PROJECT_ROOT / LABS_DIRNAME
+
+
+def active_config_path() -> Path:
+    return _active_path
+
+
+def is_default_config() -> bool:
+    return _active_path == CONFIG_PATH
 
 
 def load_config():
     global _cache
     if _cache is None:
-        if not CONFIG_PATH.exists():
-            raise FileNotFoundError(f"Config not found: {CONFIG_PATH}")
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        if not _active_path.exists():
+            raise FileNotFoundError(f"Config not found: {_active_path}")
+        with open(_active_path, "r", encoding="utf-8") as f:
             _cache = json.load(f)
     return _cache
 
@@ -32,8 +61,87 @@ def reload_config():
     return load_config()
 
 
-class ConfigError(ValueError):
-    """The configuration asks for something this tool refuses to do."""
+def _checked_config_path(path) -> Path:
+    """`path` as an absolute path to an existing config file inside the project, or an explained error."""
+    new = Path(path)
+    new = (new if new.is_absolute() else PROJECT_ROOT / new).resolve()
+    if not is_within_project(new):
+        raise ConfigError(f"Config '{path}' is outside the project folder '{PROJECT_ROOT}'; "
+                          "lab configs must live inside it (normally labs/<lab>.json).")
+    if not new.exists():
+        raise FileNotFoundError(f"Config not found: {new}")
+    return new
+
+
+def use_config(path=None) -> None:
+    """Work on the config at `path` (None = the default lab's).  The file must be inside the project."""
+    global _active_path, _cache
+    new = CONFIG_PATH if path is None else _checked_config_path(path)
+    if new != _active_path:
+        _active_path, _cache = new, None
+
+
+def config_path_for_lab(lab: str) -> Path:
+    """`labs/<lab>.json`, or the default config when `lab` is the default lab's id.  Never a path from user text."""
+    lab = str(lab).strip().lower()
+    if not _LAB_NAME.match(lab):
+        raise ConfigError(f"'{lab}' is not a lab name: 1-8 characters, lower-case letters, digits or '-', "
+                          "starting with a letter.")
+    candidate = labs_dir() / f"{lab}.json"
+    if candidate.exists():
+        return candidate
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            default_id = (json.load(f).get("hyperv") or {}).get("lab_id", "acme")
+    except (OSError, ValueError):
+        default_id = "acme"
+    if lab == default_id:
+        return CONFIG_PATH
+    raise ConfigError(f"There is no lab '{lab}' (looked for {LABS_DIRNAME}/{lab}.json). "
+                      "See the labs on this host with: python main.py labs   or create one: python main.py new-lab NAME")
+
+
+def selection_path(lab: str | None = None, config: str | None = None) -> Path:
+    """The config file `--lab` / `--config` name (neither: the default lab's).  Reads nothing but the file's existence."""
+    if lab and config:
+        raise ConfigError("Give either --lab or --config, not both.")
+    if lab:
+        return config_path_for_lab(lab)
+    if config:
+        return _checked_config_path(config)
+    return CONFIG_PATH
+
+
+def select(lab: str | None = None, config: str | None = None) -> None:
+    """Pick the lab this process works on: by name, by config file, or (neither) the default lab.
+
+    Do it BEFORE importing the rest of the tool: several modules read VM and switch names at import time, so
+    one process works on one lab (main.py does this first thing)."""
+    use_config(selection_path(lab, config))
+
+
+@contextmanager
+def using(path):
+    """Read another lab's config for a moment (listings, collision checks), then put the active one back."""
+    global _active_path, _cache
+    saved = (_active_path, _cache)
+    _active_path, _cache = Path(path), None
+    try:
+        yield
+    finally:
+        _active_path, _cache = saved
+
+
+def lab_subdir() -> str:
+    """'' for the default lab (its files keep their long-standing places); the lab id for every other lab.
+    Per-lab files (state/manifest.json, the build checkpoint) go in a folder of this name."""
+    if is_default_config():
+        return ""
+    lab_id = str(get_lab_id())
+    if not _LAB_NAME.match(lab_id):                    # it becomes a folder name: never let it be a path
+        raise ConfigError(f"hyperv.lab_id '{lab_id}' must be 1-8 characters: lower-case letters, digits or '-', "
+                          "starting with a letter.")
+    return lab_id
 
 
 def is_within_project(path) -> bool:

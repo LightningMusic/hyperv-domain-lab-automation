@@ -260,8 +260,8 @@ def check_media_age(max_days: int = 365, now: float | None = None) -> list[Check
 
 def check_config() -> Check:
     """The config file itself: consistent addresses, OU order, names that exist (core/config_check.py)."""
-    from core import config_check
-    issues = config_check.validate(cl.load_config())
+    from core import labs
+    issues = labs.issues_for_active()                 # the config's own mistakes, then clashes with other labs on this host
     errors = [i for i in issues if i.level == "ERROR"]
     warns = [i for i in issues if i.level == "WARN"]
     if errors:

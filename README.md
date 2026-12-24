@@ -28,6 +28,7 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | Resource profiles (`profiles`, `resize`, `--profile small`: the lab in about 10 GB of free RAM instead of 18) | Written and unit-tested; **not yet run on real VMs** |
 | Security baseline (hardening GPOs: SMB signing, NTLMv2, firewall, LDAP signing, logging; advanced audit policy; `baseline`, `baseline apply`, checked by `verify`) | Written and unit-tested; **ships OFF, pending a live test.** Plan: turn it on by default once a build with it on passes `verify` |
 | Remote Desktop on the domain controller and workstation (`remote_desktop` in the config) | **Proven live (2026-12-24)**: both machines allow it with NLA, the firewall open and port 3389 listening, and `verify` checks it |
+| Several independent labs on one host (`labs`, `new-lab`, `--lab NAME`: one lab per student) | Written and unit-tested (names, state, tags and clashes are kept apart); **not yet run on real VMs**: it needs two labs built side by side |
 
 "Proven" means it ran end to end on a Hyper-V host and the result was inspected by hand.
 
@@ -89,6 +90,8 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 | Command | What it does |
 |---|---|
 | `validate` | Reads the config file only (no host needed) and reports mistakes: addresses outside the subnet, gateway/DNS that do not match the router/DC, duplicate names or IPs, OUs listed before their parent, users in OUs that do not exist, a workstation that is not defined... Exit 1 on any error; `preflight` and `build` run it first |
+| `labs` | Reads the config files only. Lists the labs on this host (the default one and `labs/<lab>.json`), what each needs and whether it is built, and any VM, switch or lab id that two of them share. Exit 1 on a clash |
+| `new-lab NAME` | Writes `labs/NAME.json`: a copy of the default lab with its own VM names, switch, domain and lab id (`--dry-run` previews). Never overwrites a file, and refuses a name that would clash. See "Several labs on one host" |
 | `preflight` | Read-only host audit: config consistent, Hyper-V running, ISOs present, disk, RAM, VM specs meet OS minimums, no name/switch collisions, lab subnet free on the host |
 | `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, Remote Desktop, GPO, security baseline (off by default), final checks |
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
@@ -116,8 +119,9 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 
 Run `python main.py` with no command for an interactive prompt (every flag works there too).
 `--ram-headroom-gb N` overrides the RAM kept free for the host for one run, `--profile NAME` picks a
-resource profile for one run, and `--dry-run` previews `destroy`, `start`, `stop`, `snapshot`, `restore`,
-`snapshot-delete` and `resize`.
+resource profile for one run, `--lab NAME` works on the lab in `labs/NAME.json` instead of the default
+one (`--config PATH` names a config file directly), and `--dry-run` previews `destroy`, `start`, `stop`,
+`snapshot`, `restore`, `snapshot-delete`, `resize` and `new-lab`.
 
 Snapshot rules: only checkpoints named `hvlab:<lab>:NAME` are ever listed, restored or deleted (a
 checkpoint you made by hand in Hyper-V Manager is invisible to the tool), and a set must exist on all
@@ -134,6 +138,50 @@ python main.py start                  # each class
 python main.py restore baseline       # when students have broken it
 python main.py destroy                # end of term
 ```
+
+### Several labs on one host (one per student)
+
+A lab is one config file: `ACME_Automation_Steps.json` is the default lab, and every other lab is
+`labs/<lab>.json`. `new-lab` makes one; `--lab` says which lab a command works on.
+
+```powershell
+python main.py new-lab s01 --dry-run   # what it would create: S01Rtr01, S01PDC01, S01Wks1001, switch S01Business, ad.s01.edu
+python main.py new-lab s01             # writes labs/s01.json (gitignored: lab configs are per host)
+python main.py labs                    # every lab on the host, what each needs, any clash
+
+python main.py --lab s01 validate
+python main.py --lab s01 preflight
+python main.py --lab s01 build         # the same build, for that lab only
+python main.py --lab s01 stop
+python main.py --lab s01 destroy       # removes s01's objects and nothing of any other lab
+```
+
+What keeps the labs apart:
+
+* **Names.** Each lab has its own VM names, its own Private switch and its own lab id, and `validate`,
+  `preflight` and `build` refuse a lab that shares one with another lab on the host (the tool finds VMs by
+  name, and the lab id is the ownership tag).
+* **Ownership.** Every Hyper-V object carries its lab's tag (`hvlab:<lab>`) and the allowlist is that
+  lab's own names, so `destroy` on one lab cannot see, let alone remove, another's VMs or switch.
+* **State.** Each lab has its own ownership manifest (`state/<lab>/`), build checkpoint (`logs/<lab>/`) and
+  generated passwords (`.secrets/<lab>.json`; `credentials` shows the active lab's). The default lab keeps
+  `state/` and `logs/` where they have always been.
+* **Network.** Each lab has its own Private switch, so labs cannot reach each other and can reuse the same
+  addresses (the new lab keeps 192.168.4.0/24). Only each lab's router has an uplink NIC, on Hyper-V's
+  Default Switch; nothing on the host's network changes.
+* **Shared on purpose:** the install ISOs, the `golden/` images (one 15 GB image serves every lab) and the
+  `LabVMs/` folder (each VM has its own folder named after it; `destroy` removes only its own and the shared
+  folder only when it is empty). A golden image is not rebuilt or deleted while *any* lab's VM is built on it.
+
+Things to know:
+
+* **Memory is the limit.** Each lab needs the memory its profile asks for (10 GB of VMs for `standard`, 7 GB
+  for `small`); `labs` adds up the total. `start` and `build` check the host's free RAM, which already
+  counts the labs that are running, so start only as many labs as fit.
+* **One session, one lab.** The lab is chosen when the program starts (`--lab NAME`), because it reads that
+  lab's names then. In interactive mode a command that names a different lab is refused; start the tool again.
+* Not yet run on real VMs: the separation is covered by offline tests, and a live test needs two labs built
+  side by side.
 
 ### A smaller lab (resource profiles)
 
@@ -351,6 +399,7 @@ core/
   lifecycle.py             start / stop / snapshot / restore
   golden.py                golden images: build, check, delete, status
   profiles.py              resource profiles: what fits the free RAM, `resize`
+  labs.py                  several labs on one host: `labs`, `new-lab`, clash checks
   config_check.py          `validate`: catches config mistakes before a build
   teardown.py              `destroy` and `doctor`
   credentials.py           per-build generated passwords (.secrets/, never in git)
@@ -364,6 +413,7 @@ scripts/                   the PowerShell, as real .ps1 files:
 utils/                     PowerShell runner (secret masking, timeouts), script loader, logging, checkpoint
 tests/                     offline unit tests
 install_media/             put the evaluation ISOs here (gitignored)
+labs/                      the configs of additional labs, made by `new-lab` (gitignored)
 ```
 
 ## Known limitations
@@ -379,6 +429,8 @@ install_media/             put the evaluation ISOs here (gitignored)
   hardening security baseline is written but ships **off** until a live build has proven it (see above), and
   is still not a full CIS / Microsoft baseline.
 * `AcmePDC02` (storage) is defined in the config but not built.
+* Several labs on one host is unit-tested but has not been run live; the tool starts and builds one lab per
+  session, and the labs share the host's memory and disk.
 
 ## Disclaimer
 

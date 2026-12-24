@@ -23,12 +23,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config_loader import (
-    PROJECT_ROOT, get_lab_id, get_vms, get_internal_switch, is_within_project,
+    PROJECT_ROOT, get_lab_id, get_vms, get_internal_switch, is_within_project, lab_subdir,
 )
 
-STATE_DIR     = PROJECT_ROOT / "state"
-MANIFEST_FILE = STATE_DIR / "manifest.json"
-TAG_PREFIX    = "hvlab"
+STATE_ROOT = PROJECT_ROOT / "state"
+TAG_PREFIX = "hvlab"
+
+
+def state_dir() -> Path:
+    """This lab's state folder: state/ for the default lab, state/<lab_id>/ for every other lab on the host."""
+    sub = lab_subdir()
+    return STATE_ROOT / sub if sub else STATE_ROOT
+
+
+def manifest_file() -> Path:
+    return state_dir() / "manifest.json"
 
 
 class OwnershipError(RuntimeError):
@@ -62,6 +71,15 @@ def ps_owned(var: str = "$_") -> str:
     are never read into this program or its logs.
     """
     return rf"[bool]({var}.Notes -match '^{re.escape(tag())}(\s|$)')"
+
+
+def ps_tool_owned(var: str = "$_") -> str:
+    """
+    Like ps_owned, but true for an object tagged by ANY lab of this tool ('hvlab:<anything>').  Only for
+    read-only questions that cut across labs (which VMs sit on a shared golden image); anything that
+    changes or deletes still uses ps_owned, which is this lab only.  Evaluated on the host.
+    """
+    return rf"[bool]({var}.Notes -match '^{re.escape(TAG_PREFIX)}:[a-z][a-z0-9-]*(\s|$)')"
 
 
 _GUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
@@ -135,7 +153,7 @@ def assert_inside_project(path) -> Path:
 
 def _load() -> dict:
     try:
-        with open(MANIFEST_FILE, "r", encoding="utf-8") as f:
+        with open(manifest_file(), "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict) and isinstance(data.get("resources"), dict):
             return data
@@ -145,11 +163,12 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = MANIFEST_FILE.with_suffix(".tmp")
+    target = manifest_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, sort_keys=True)
-    os.replace(tmp, MANIFEST_FILE)
+    os.replace(tmp, target)
 
 
 def record(kind: str, name: str, **info) -> None:
@@ -175,6 +194,6 @@ def entries() -> dict:
 
 def clear() -> None:
     try:
-        MANIFEST_FILE.unlink()
+        manifest_file().unlink()
     except FileNotFoundError:
         pass

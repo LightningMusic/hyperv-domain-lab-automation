@@ -283,10 +283,13 @@ def plan_build(facts: dict, key: str, force: bool, iso_ok: bool, free_disk_gb: f
 
 
 def children(key: str) -> list[str]:
-    """Names of our VMs whose system disk is built on image `key` (asks Hyper-V)."""
+    """Names of this tool's VMs whose system disk is built on image `key` (asks Hyper-V).
+
+    The image folder is shared by every lab on the host, so this looks at the VMs of ALL of this tool's labs, not
+    just the active one: a lab must not rebuild or delete an image that another lab's VMs still sit on."""
     if not vhd_path(key).is_file():
         return []
-    out = run_ps(render("host/golden_children", path=str(vhd_path(key)), owned=ownership.ps_owned()),
+    out = run_ps(render("host/golden_children", path=str(vhd_path(key)), owned=ownership.ps_tool_owned()),
                  return_output=True, quiet=True, timeout=120)
     return [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
 
@@ -447,7 +450,7 @@ def build_image(key: str, force: bool = False, dry_run: bool = False, ram_headro
     if st["state"] != "missing":                          # --force over an existing image
         users = children(key)
         if users:
-            problems.append(f"VMs are built on image '{key}' ({', '.join(users)}); destroy the lab before rebuilding the image")
+            problems.append(f"VMs are built on image '{key}' ({', '.join(users)}); destroy the lab(s) they belong to before rebuilding the image")
     if problems:
         for p in problems:
             print(f"  ! {key}: {p}")
@@ -608,7 +611,7 @@ def delete_image(key: str, assume_yes: bool = False, dry_run: bool = False, inpu
         return 0
     users = children(key)
     if users:
-        print(f"  ! Image '{key}' is in use: {', '.join(users)} are built on it. Destroy the lab first.")
+        print(f"  ! Image '{key}' is in use: {', '.join(users)} are built on it. Destroy the lab(s) they belong to first.")
         return 1
     print(f"\n  Delete golden image '{key}' ({vhd_path(key)}); a new one costs a full Windows install.")
     if dry_run:

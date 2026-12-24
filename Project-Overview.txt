@@ -236,8 +236,11 @@ only failure was the license, fixed by `activate`).
 
 Written and unit-tested, not yet run live: the resource profiles (`--profile small`, `resize`), the
 `activate` step inside the build (the command's one-VM effect was proven by hand; the build step and the
-`activate` command are new), and the security baseline (`baseline`, `baseline apply`, its build phase and
-its `verify` checks), which ships OFF until a build with it on has passed `verify`.
+`activate` command are new), the security baseline (`baseline`, `baseline apply`, its build phase and
+its `verify` checks), which ships OFF until a build with it on has passed `verify`, and several
+independent labs on one host (`labs`, `new-lab NAME`, `--lab NAME`: each lab has its own VM names, switch,
+lab id, ownership manifest, build checkpoint and passwords; a clash of names is refused; golden images are
+shared and protected across labs). Its live test needs two labs built side by side.
 
 Known issue: a Windows 11 evaluation reads as expired until it has activated online (the build now
 activates it), and a really expired one (an old ISO, or past its 90 days) makes Windows power the VM off
@@ -262,8 +265,9 @@ of the curriculum, from the original design, and none of them is wired into `bui
   repair and rebuild, to teach why resilient storage matters.
 * Backup and recovery: Windows Server Backup jobs, file-level restore, restore to another volume,
   and a disaster-recovery exercise.
-* Several independent labs per host, so every student can have their own. (Golden images and the
-  "small" resource profile, the other halves of "faster, smaller", are built; see above.)
+* Several independent labs per host, so every student can have their own: built (see above), waiting for
+  a live test with two labs side by side. (Golden images and the "small" resource profile, the other
+  halves of "faster, smaller", are built too.)
 
 ---
 

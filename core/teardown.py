@@ -13,6 +13,7 @@ import shutil
 from pathlib import Path
 
 from config_loader import get_lab_root, get_unattend_dir, get_internal_switch
+from core.labs import rel
 from core import ownership
 from core.preflight import host_facts
 from utils.powershell_runner import run_ps, run_ps_json
@@ -60,9 +61,10 @@ def print_plan(plan: dict) -> None:
         print(f"    - remove switch    {s}")
     for name in plan.get("leftovers", []):
         print(f"    - delete leftover  {Path(get_lab_root()) / name}  (this lab VM no longer exists; only its files remain)")
-    print(f"    - delete folder    {get_lab_root()}  (VM disks, only inside the project)")
-    print(f"    - delete generated {get_unattend_dir()}  (answer files)")
-    print("    - clear            state/manifest.json, the build checkpoint and the generated lab passwords")
+    print(f"    - delete VM files  under {get_lab_root()}  (this lab's VM disks only, inside the project; the folder itself "
+          "only if nothing else is left in it)")
+    print(f"    - delete generated {get_unattend_dir()}  (this lab's answer files)")
+    print(f"    - clear            {rel(ownership.manifest_file())}, the build checkpoint and the generated lab passwords")
     print("    - keep             golden images (they are reusable; remove one with 'python main.py golden delete KEY')")
     for line in plan["skipped"]:
         print(f"    ! {line}")

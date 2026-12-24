@@ -2,9 +2,15 @@
 main.py - ACME Hyper-V Lab Automation
 
 Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--no-wait] [--only router]
-                      [--ram-headroom-gb N] [--profile NAME]
+                      [--ram-headroom-gb N] [--profile NAME] [--lab NAME | --config PATH]
 
-  validate    check the config file for mistakes (addresses, OU order, names); reads no host
+  validate    check the config file for mistakes (addresses, OU order, names, clashes with
+              other labs on this host); reads no host
+  labs        the labs on this host (the default one and labs/*.json), what each needs, and
+              any name two of them share; every other command takes --lab NAME to pick one
+  new-lab NAME
+              make labs/NAME.json: a second lab with its own VM names, switch and domain
+              (for a class: one lab per student on a shared host)
   preflight   read-only audit of the host; changes nothing
   profiles    what each resource profile (standard, small ...) needs, and which fit the free RAM now
   resize      give an existing, STOPPED lab the memory sizes of a profile (memory only; nothing is rebuilt)
@@ -62,6 +68,30 @@ def _never_crash_on_output():
 
 _never_crash_on_output()
 
+
+def _choose_lab_first(argv):
+    """
+    Pick the lab (--lab NAME / --config PATH) BEFORE the rest of the tool is imported: several modules read the
+    lab's VM and switch names the moment they are imported, so one process works on one lab.  Quits with a
+    plain message if the lab does not exist; the full argument parsing happens later in main().
+    """
+    import config_loader
+    pre = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    pre.add_argument("--lab")
+    pre.add_argument("--config")
+    try:
+        known, _ = pre.parse_known_args(argv)
+    except SystemExit:                                         # a malformed flag: the real parser reports it properly
+        return
+    try:
+        config_loader.select(lab=known.lab, config=known.config)
+    except (ValueError, FileNotFoundError) as e:               # ConfigError is a ValueError
+        print(f"\n  ! {e}\n")
+        sys.exit(1)
+
+
+_choose_lab_first(sys.argv[1:])
+
 from utils.powershell_runner import run_ps, require_admin
 from utils.checkpoint        import reset_state
 from core.environment_builder import build_lab, reset_build
@@ -89,9 +119,20 @@ def cmd_build(opts):
 
 def cmd_validate(opts):
     print("\n📋 Validate the configuration (reads the config file only)\n")
-    from core import config_check
-    import config_loader
-    return 0 if config_check.print_report(config_check.validate(config_loader.load_config())) else 1
+    from core import config_check, labs
+    return 0 if config_check.print_report(labs.issues_for_active()) else 1
+
+
+def cmd_labs(opts):
+    print("\n🧪 Labs on this host (reads config files only)")
+    from core import labs
+    return labs.show_labs()
+
+
+def cmd_new_lab(opts):
+    print("\n🧪 New lab\n")
+    from core import labs
+    return labs.new_lab(opts.name, dry_run=opts.dry_run)
 
 
 def cmd_profiles(opts):
@@ -268,6 +309,8 @@ def cmd_reset(opts):
 
 DISPATCH = {
     "validate":  cmd_validate,
+    "labs":      cmd_labs,
+    "new-lab":   cmd_new_lab,
     "preflight": cmd_preflight,
     "profiles":  cmd_profiles,
     "resize":    cmd_resize,
@@ -294,7 +337,7 @@ DISPATCH = {
 def build_parser():
     parser = argparse.ArgumentParser(prog="main.py", description="ACME Hyper-V Lab Automation Tool")
     parser.add_argument("command", nargs="?", choices=DISPATCH.keys())
-    parser.add_argument("name", nargs="?", help="snapshot name (snapshot, restore, snapshot-delete), golden action (status, build, verify, delete) or baseline action (show, apply)")
+    parser.add_argument("name", nargs="?", help="snapshot name (snapshot, restore, snapshot-delete), golden action (status, build, verify, delete), baseline action (show, apply) or the new lab's name (new-lab)")
     parser.add_argument("target", nargs="?", help="golden: the image (server-core, server-desktop, client)")
     parser.add_argument("--dry-run", action="store_true", help="show what would happen; change nothing")
     parser.add_argument("--yes", action="store_true", help="skip confirmation prompts")
@@ -307,6 +350,11 @@ def build_parser():
                         help="override the RAM kept free for the host (preflight.ram_headroom_gb, or the profile's) for this run")
     parser.add_argument("--profile", default=None, metavar="NAME",
                         help="resource profile for this run (see 'profiles'); default: resource_profile in the config")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--lab", default=None, metavar="NAME",
+                       help="work on the lab labs/NAME.json instead of the default lab (see 'labs' and 'new-lab')")
+    which.add_argument("--config", default=None, metavar="PATH",
+                       help="work on the lab in this config file (it must be inside the project folder)")
     return parser
 
 
@@ -329,6 +377,14 @@ def run_command(opts) -> int:
     """Run one command; return its exit code.  Expected failures print a short explanation."""
     try:
         import config_loader
+        # The lab was chosen when the program started (see _choose_lab_first).  A command line that names another
+        # one (interactive mode) cannot switch: modules already hold this lab's names.
+        wanted = config_loader.selection_path(getattr(opts, "lab", None), getattr(opts, "config", None)) \
+            if (getattr(opts, "lab", None) or getattr(opts, "config", None)) else None
+        if wanted is not None and wanted != config_loader.active_config_path():
+            raise config_loader.ConfigError(
+                f"This session works on {config_loader.active_config_path().name}; to work on {wanted.name} start the "
+                f"tool again with --lab (python main.py --lab NAME ...). One session, one lab.")
         config_loader.set_profile_override(getattr(opts, "profile", None))        # unknown name -> ConfigError, explained below
         return DISPATCH[opts.command](opts) or 0
     except lifecycle.LifecycleError as e:
@@ -351,7 +407,8 @@ def main():
         sys.exit(run_command(args))
 
     # Interactive mode
-    print("\n🧠 ACME Lab Interactive Mode")
+    import config_loader
+    print(f"\n🧠 ACME Lab Interactive Mode   (lab: {config_loader.get_lab_id()}; another lab: start with --lab NAME)")
     print("Commands: " + ", ".join(DISPATCH))
     print("Any command takes the same flags as on the command line (--dry-run, --yes, --force ...).  Type 'help' or 'exit'.\n")
 

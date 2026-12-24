@@ -1,5 +1,5 @@
-# Print the name of every VM of OURS whose system disk is built on a given golden image (directly or through a chain of differencing disks).
-# Runs on: the Hyper-V host (read-only; only VMs carrying our tag are looked at)
+# Print the name of every VM of THIS TOOL (any lab) whose system disk is built on a given golden image (directly or through a chain of differencing disks).
+# Runs on: the Hyper-V host (read-only; only VMs carrying a 'hvlab:' tag are looked at)
 # Placeholders: PATH, OWNED
 
 $golden = "__PATH__"
