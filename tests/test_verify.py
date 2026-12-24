@@ -195,6 +195,109 @@ class DriftIsCaughtTests(unittest.TestCase):
         self.assertCaught("workstation", lambda t: t.replace("gpo_applied=True", "gpo_applied=False"), "applied")
 
 
+LAB_SWITCH_ID = "11111111-2222-3333-4444-555555555555"
+
+
+def good_host(state="Running"):
+    """What the host probe prints for a correctly built lab (per EXP): hardware, NICs, no media."""
+    rows = []
+    for want in EXP.vms:
+        mb = want["ram_gb"] * 1024
+        rows.append(f"vm|{want['name']}|{state}|2|{want['cpu']}|True|{mb}|{mb}")
+        rows.append(f"nic|{want['name']}|Lab|{EXP.lab_switch}|{LAB_SWITCH_ID}|Private|True")
+        if want["role"] == "router":
+            rows.append(f"nic|{want['name']}|Uplink|Default Switch|{EXP.uplink_id}|Internal|True")
+    return "\n".join(rows) + "\n"
+
+
+def host_failures(text):
+    return [r for r in v.eval_host(text, EXP) if r.status == "FAIL"]
+
+
+class HostSideTests(unittest.TestCase):
+    ROUTER = EXP.router_vm
+    DC = EXP.dc_vm
+
+    def test_a_correct_lab_passes_everything(self):
+        results = v.eval_host(good_host(), EXP)
+        self.assertEqual([r for r in results if r.status != "PASS"], [])
+        self.assertEqual(len(results), 4 * len(EXP.vms))
+
+    def test_a_vm_that_does_not_exist_is_left_to_the_vm_checks(self):
+        self.assertEqual(v.eval_host("missing|" + self.DC + "\n", EXP), [])
+
+    def test_a_nic_on_some_other_switch_is_a_failure(self):
+        bad = good_host().replace(f"nic|{self.DC}|Lab|{EXP.lab_switch}|{LAB_SWITCH_ID}|Private|True",
+                                  f"nic|{self.DC}|Lab|Home Network|99999999-0000-0000-0000-000000000000|External|True")
+        found = host_failures(bad)
+        self.assertTrue(any("not the lab switch" in r.detail and self.DC in r.name for r in found), found)
+
+    def test_only_the_router_may_use_the_uplink(self):
+        bad = good_host() + f"nic|{self.DC}|Uplink|Default Switch|{EXP.uplink_id}|Internal|True\n"
+        found = host_failures(bad)
+        self.assertTrue(any("only the router may be" in r.detail for r in found), found)
+
+    def test_the_router_must_have_its_uplink(self):
+        bad = "\n".join(ln for ln in good_host().splitlines() if "|Uplink|" not in ln) + "\n"
+        found = host_failures(bad)
+        self.assertTrue(any("0 NICs on the uplink (expected 1)" in r.detail for r in found), found)
+
+    def test_the_lab_switch_must_be_private(self):
+        bad = good_host().replace(f"{LAB_SWITCH_ID}|Private", f"{LAB_SWITCH_ID}|External", 1)
+        self.assertTrue(any("not Private" in r.detail for r in host_failures(bad)))
+
+    def test_a_disconnected_nic_is_a_failure(self):
+        bad = good_host().replace("Private|True", "Private|False", 1)
+        self.assertTrue(any("not connected" in r.detail for r in host_failures(bad)))
+
+    def test_a_nic_with_no_switch_is_a_failure(self):
+        bad = good_host() + f"nic|{self.DC}|Extra|none|none|none|False\n"
+        self.assertTrue(host_failures(bad))
+
+    def test_leftover_install_media_is_a_failure(self):
+        bad = good_host() + f"dvd|{self.DC}|Windows_Server_Eval.iso\n"
+        found = host_failures(bad)
+        self.assertTrue(any("Windows_Server_Eval.iso" in r.detail and "Setup" in r.detail for r in found), found)
+
+    def test_hardware_that_differs_from_the_config_fails(self):
+        want = next(w for w in EXP.vms if w["role"] == "domain_controller")
+        bad = good_host().replace(f"vm|{self.DC}|Running|2|{want['cpu']}|", f"vm|{self.DC}|Running|2|{want['cpu'] + 6}|")
+        self.assertTrue(any("hardware" in r.name for r in host_failures(bad)))
+        bad = good_host().replace(f"vm|{self.DC}|Running|2|", f"vm|{self.DC}|Running|1|")
+        self.assertTrue(any("hardware" in r.name for r in host_failures(bad)))
+
+    def test_an_uncapped_vm_is_a_warning_not_a_failure(self):
+        want = next(w for w in EXP.vms if w["role"] == "domain_controller")
+        mb = want["ram_gb"] * 1024
+        bad = good_host().replace(f"|True|{mb}|{mb}", f"|True|{mb}|1048576", 1)
+        results = v.eval_host(bad, EXP)
+        self.assertEqual([r for r in results if r.status == "FAIL"], [])
+        warned = [r for r in results if r.status == "WARN"]
+        self.assertEqual(len(warned), 1)
+        self.assertIn("1048576", warned[0].detail)
+
+    def test_a_warning_does_not_fail_the_report(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ok = v.print_report([v.Result("g", "a", "PASS"), v.Result("g", "b", "WARN", "meh")])
+        self.assertTrue(ok)
+        self.assertIn("1 warning(s)", out.getvalue())
+
+    def test_the_host_probe_is_rendered_and_read_only(self):
+        text = v.render("host/verify_vms", vm_names=v.ps_array(["A", "B"]))
+        self.assertIn("@('A','B')", text)
+        self.assertIsNone(re.search(r"\b(Set|New|Add|Remove|Restart|Stop|Start|Enable|Disable|Rename|Move)-[A-Za-z]+", text))
+        self.assertNotIn("Notes", text, "other labs' Notes must never be read")
+
+    def test_a_host_probe_failure_is_a_failed_check_not_a_crash(self):
+        with m.patch("utils.powershell_runner.run_ps", side_effect=RuntimeError("Hyper-V not available")):
+            results = v._host_results(EXP)
+        self.assertEqual([r.status for r in results], ["FAIL"])
+        self.assertIn("could not run", results[0].detail)
+
+
 class ProbeRenderingTests(unittest.TestCase):
     def test_no_unfilled_tokens_and_values_are_quoted(self):
         probes = v.build_probes(EXP)
@@ -234,8 +337,15 @@ class RunnerTests(unittest.TestCase):
 
         patches = [m.patch("core.hyperv_manager.exec_in_vm", exec_in_vm),
                    m.patch("core.hyperv_manager.vm_record", vm_record),
-                   m.patch("core.hyperv_manager.license_state", license_state)]
+                   m.patch("core.hyperv_manager.license_state", license_state),
+                   # the host-side probe must never reach a real Hyper-V from a test
+                   m.patch("utils.powershell_runner.run_ps", lambda *a, **k: self.host_text)]
         return patches, calls
+
+    host_text = None
+
+    def setUp(self):
+        self.host_text = good_host()
 
     def run_with(self, states, **kw):
         patches, calls = self.fake_layer(states, **kw)

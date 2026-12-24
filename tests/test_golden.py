@@ -296,7 +296,7 @@ class CreateGoldenVmTests(unittest.TestCase):
         ps, _ = self.create(self.work_vm("server-core"))
         self.assertNotIn("-SwitchName", ps)
         self.assertNotIn("Uplink", ps)
-        self.assertIn("-Dynamic", ps)                       # a fresh disk, installed from the ISO
+        self.assertIn("-Dynamic | Out-Null", ps)            # a fresh disk (New-VHD), installed from the ISO
         self.assertIn("-FirstBootDevice", ps)               # install media first
 
     def test_a_golden_child_is_a_differencing_disk_and_boots_only_the_answer_file_iso(self):
@@ -304,7 +304,7 @@ class CreateGoldenVmTests(unittest.TestCase):
         ps, rec = self.create(self.work_vm("server-core"), parent_vhd=parent, golden_key="server-core")
         self.assertIn("-Differencing", ps)
         self.assertIn(parent, ps)
-        self.assertNotIn("-Dynamic", ps)
+        self.assertNotIn("-Dynamic | Out-Null", ps)
         self.assertNotIn("-FirstBootDevice", ps)
         self.assertEqual(ps.count("Add-VMDvdDrive"), 1)
         self.assertEqual(rec.call_args.kwargs["golden"], "server-core")
@@ -322,6 +322,16 @@ class CreateGoldenVmTests(unittest.TestCase):
     def test_parent_disk_must_be_inside_the_project(self):
         with self.assertRaises(ownership.OwnershipError):
             self.create(self.work_vm(), parent_vhd="C:/elsewhere/server-core.vhdx", golden_key="server-core")
+
+    def test_every_vm_memory_is_capped_at_the_configured_size(self):
+        # New-VM leaves Dynamic Memory's maximum at 1 TB: a runaway guest could take the whole host's RAM
+        for role in ("router", "domain_controller", "workstation"):
+            cfg_vm = cl.get_vm_by_role(role)
+            mb = int(cfg_vm["ram_gb"]) * 1024
+            ps, _ = self.create(cfg_vm)
+            self.assertIn(f"-StartupBytes {mb}MB -MaximumBytes {mb}MB", ps, role)
+            self.assertIn("-DynamicMemoryEnabled $true", ps)
+        self.assertNotIn("1TB", self.create(self.work_vm())[0])
 
     def test_the_work_vm_is_tagged_as_ours_like_every_other_vm(self):
         ps, _ = self.create(self.work_vm())

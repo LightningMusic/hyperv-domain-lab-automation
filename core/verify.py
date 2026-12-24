@@ -34,12 +34,17 @@ log = get_logger("verify")
 class Result:
     group: str
     name: str
-    status: str            # PASS | FAIL | SKIP
+    status: str            # PASS | FAIL | WARN | SKIP   (only FAIL makes `verify` exit 1)
     detail: str = ""
 
 
 def _check(group: str, name: str, ok: bool, good: str = "", bad: str = "") -> Result:
     return Result(group, name, "PASS" if ok else "FAIL", good if ok else bad)
+
+
+def _advise(group: str, name: str, ok: bool, good: str = "", bad: str = "") -> Result:
+    """Like _check, but a miss is a WARN: worth fixing, not a broken lab."""
+    return Result(group, name, "PASS" if ok else "WARN", good if ok else bad)
 
 
 # ── Parsing guest output ─────────────────────────────────────────────────────
@@ -98,6 +103,9 @@ class Expectations:
     gpo_values: dict               # ValueName -> expected string
     ws_ou_dn: str
     extra: dict = field(default_factory=dict)
+    vms: list = field(default_factory=list)        # [{name, role, cpu, ram_gb}] for the router, DC and workstation
+    lab_switch: str = ""
+    uplink_id: str = ""                            # GUID of the Default Switch the router's Uplink NIC attaches to
 
     @staticmethod
     def from_config() -> "Expectations":
@@ -147,6 +155,10 @@ class Expectations:
                 "InactivityTimeoutSecs": str(gpo.get("inactivity_timeout_seconds", 600)),
             },
             ws_ou_dn=ou_dn(join.get("target_ou", "CorporateOffice/Computers"), base),
+            vms=[{"name": v["name"], "role": v["role"], "cpu": int(v.get("cpu", 1)), "ram_gb": int(v.get("ram_gb", 2))}
+                 for v in (cl.get_vm_by_role("router"), cl.get_vm_by_role("domain_controller"), cl.get_vm_by_role("workstation"))
+                 if v],
+            lab_switch=cl.get_internal_switch(), uplink_id=cl.get_uplink_switch_id().lower(),
         )
 
 
@@ -334,7 +346,78 @@ def eval_workstation(text: str, exp: Expectations) -> list:
     return out
 
 
+def eval_host(text: str, exp: Expectations) -> list:
+    """
+    The Hyper-V side of the lab: hardware matches the config, and - the property the whole design
+    rests on - the lab is isolated.  Every NIC is on the private lab switch, except the router's
+    Uplink NIC on the Default Switch; nothing is on an External switch; no install media is left
+    mounted (a VM that boots from it would reinstall itself).
+    """
+    g = "hyper-v host"
+    vm_rows = {r[0]: r[1:] for r in parse_rows(text, "vm") if r}
+    nics, dvds = {}, {}
+    for r in parse_rows(text, "nic"):
+        if len(r) >= 6:
+            nics.setdefault(r[0], []).append(r[1:])
+    for r in parse_rows(text, "dvd"):
+        if len(r) >= 2:
+            dvds.setdefault(r[0], []).append(r[1])
+    out = []
+    for want in exp.vms:
+        name, role = want["name"], want["role"]
+        row = vm_rows.get(name)
+        if row is None:
+            continue                                     # run_verify already reports a VM that does not exist
+        state, gen, cpus, dyn, startup, maximum = (row + [""] * 6)[:6]
+        mb = want["ram_gb"] * 1024
+        out.append(_check(g, f"{name} hardware matches the config",
+                          gen == "2" and str(cpus) == str(want["cpu"]) and str(startup) == str(mb),
+                          f"generation 2, {cpus} vCPU, {mb} MB",
+                          f"generation={gen} vCPU={cpus} startup={startup} MB; config says generation 2, {want['cpu']} vCPU, {mb} MB"))
+        out.append(_advise(g, f"{name} memory is capped at the configured size",
+                           _truthy(dyn) and str(maximum) == str(mb),
+                           f"Dynamic Memory, at most {mb} MB",
+                           f"maximum is {maximum} MB (the VM can grow past {mb} MB; a VM built before the cap existed - "
+                           f"fix with Set-VMMemory -MaximumBytes while it is off, or rebuild)"))
+        want_uplink = role == "router"
+        bad, lab_nics, uplink_nics = [], 0, 0
+        for nic_name, sw_name, sw_id, sw_type, connected in nics.get(name, []):
+            if sw_id == exp.uplink_id:
+                uplink_nics += 1
+                if not want_uplink:
+                    bad.append(f"{nic_name} is on the uplink switch (only the router may be)")
+            elif sw_name == exp.lab_switch:
+                lab_nics += 1
+                if sw_type != "Private":
+                    bad.append(f"{nic_name} is on '{sw_name}' which is {sw_type}, not Private")
+            else:
+                bad.append(f"{nic_name} is on '{sw_name}' ({sw_type}): not the lab switch")
+            if not _truthy(connected):
+                bad.append(f"{nic_name} is not connected")
+        if lab_nics != 1:
+            bad.append(f"{lab_nics} NICs on the lab switch (expected 1)")
+        if uplink_nics != (1 if want_uplink else 0):
+            bad.append(f"{uplink_nics} NICs on the uplink (expected {1 if want_uplink else 0})")
+        out.append(_check(g, f"{name} network isolation", not bad,
+                          "lab switch (Private)" + (" + uplink NIC" if want_uplink else " only"), "; ".join(bad)))
+        out.append(_check(g, f"{name} has no install media mounted", not dvds.get(name),
+                          "no media", "mounted: " + ", ".join(dvds.get(name, [])) +
+                          " (a restart could boot back into Setup; eject it)"))
+    return out
+
+
 # ── Runner ───────────────────────────────────────────────────────────────────
+
+def _host_results(exp: Expectations) -> list:
+    from utils.powershell_runner import run_ps
+    names = [v["name"] for v in exp.vms]
+    try:
+        text = run_ps(render("host/verify_vms", vm_names=ps_array(names)), return_output=True, quiet=True, timeout=120) or ""
+    except Exception as e:
+        return [Result("hyper-v host", "read the VMs' hardware and network", "FAIL",
+                       f"could not run: {(str(e).strip().splitlines() or [repr(e)])[-1][:200]}")]
+    return eval_host(text, exp)
+
 
 def _run_probe(vm: str, script: str, evaluator, exp: Expectations, group: str, timeout: int = 300) -> list:
     from core.hyperv_manager import exec_in_vm
@@ -381,6 +464,8 @@ def run_verify(exp: Expectations | None = None) -> list:
             running[vm] = True
             results.append(Result("vms", f"{vm} running", "PASS", "Running"))
 
+    results += _host_results(exp)                         # hardware and isolation: true whether or not the VMs run
+
     def need(vm, group):
         if vm in running:
             return True
@@ -401,15 +486,16 @@ def run_verify(exp: Expectations | None = None) -> list:
 
 def print_report(results: list) -> bool:
     """Print a grouped report; True when nothing failed."""
-    icon = {"PASS": "PASS", "FAIL": "FAIL", "SKIP": "SKIP"}
     group = None
     print()
     for r in results:
         if r.group != group:
             group = r.group
             print(f"  -- {group}")
-        print(f"    [{icon[r.status]}] {r.name}" + (f"  -  {r.detail}" if r.detail else ""))
+        print(f"    [{r.status}] {r.name}" + (f"  -  {r.detail}" if r.detail else ""))
     fails = sum(r.status == "FAIL" for r in results)
     skips = sum(r.status == "SKIP" for r in results)
-    print(f"\n  {len(results)} checks: {len(results) - fails - skips} passed, {fails} failed, {skips} skipped\n")
+    warns = sum(r.status == "WARN" for r in results)
+    print(f"\n  {len(results)} checks: {len(results) - fails - skips - warns} passed, {fails} failed, "
+          f"{warns} warning(s), {skips} skipped\n")
     return fails == 0

@@ -115,8 +115,12 @@ class RepositoryScriptTests(unittest.TestCase):
     def test_probes_are_read_only(self):
         changing = re.compile(r"\b(Set|New|Add|Remove|Restart|Stop|Start|Install|Uninstall|Enable|Disable|Rename|Move|"
                               r"Clear|Reset|Resume|Suspend|Format|Initialize|Mount|Dismount|Grant|Revoke)-[A-Za-z]+", re.I)
-        probes = [s for s in SCRIPTS if s.startswith("probes/")]
+        # every probe, plus any other script (e.g. a host query) whose header promises "(read-only)"
+        claims = [s for s in SCRIPTS if "(read-only)" in ps.path_of(s).read_text(encoding="utf-8").split("\n\n", 1)[0]]
+        probes = sorted(set(s for s in SCRIPTS if s.startswith("probes/")) | set(claims))
         self.assertGreaterEqual(len(probes), 6)
+        self.assertIn("host/verify_vms", probes)
+        self.assertIn("host/host_facts", probes)
         for name in probes:
             body = "\n".join(ln for ln in ps.path_of(name).read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
             self.assertIsNone(changing.search(body), f"{name} contains a state-changing cmdlet")
