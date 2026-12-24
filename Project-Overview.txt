@@ -38,8 +38,10 @@ Domain `ad.acme.edu` (NetBIOS ACME), subnet 192.168.4.0/24.
 * File services: Users$, PUB and APPS shares on a separate data disk, plus a home folder.
 * Group Policy: one baseline GPO linked to the domain (logon banner, hide last user, inactivity
   timeout) and the domain password and lockout policy.
-* Security baseline: two hardening GPOs (every domain computer; the domain controllers) and an
-  advanced audit policy; see "The security baseline" below.
+* Security baseline (OFF by default until a live build proves it): two hardening GPOs (every domain
+  computer; the domain controllers) and an advanced audit policy; see "The security baseline" below.
+* Remote Desktop on the domain controller and the workstation, with Network Level Authentication
+  (never on the router, the lab's one door to the outside); see "Remote Desktop" below.
 
 Everything above comes from ACME_Automation_Steps.json; changing the config changes the lab.
 
@@ -61,10 +63,12 @@ Everything above comes from ACME_Automation_Steps.json; changing the config chan
 5. Infrastructure - router NAT, DC address, AD promotion, DNS, DHCP (set to start after AD DS), OUs and
                     users, the data volume and shares.
 6. Domain join    - the workstation takes a DHCP lease, joins, restarts, and is moved to its OU.
-7. Group Policy   - creates and links the baseline GPO.
-8. Security       - the hardening GPOs and the audit policy (skipped if "security_baseline" is off).
-   baseline
-9. Final checks   - forces a policy update and checks every VM's Windows license.
+7. Remote Desktop - turns RDP on (NLA required) on the domain controller and the workstation, never the
+                    router, and checks that it is listening.
+8. Group Policy   - creates and links the baseline GPO.
+9. Security       - the hardening GPOs and the audit policy. Skipped while "security_baseline" is off,
+   baseline         which is how it ships until a live build has proven it.
+10. Final checks  - forces a policy update and checks every VM's Windows license.
 
 Guests are managed over PowerShell Direct (VMBus), so the lab needs no guest networking to be
 controlled. Reboots are driven from the host, which waits for the guest's boot time to change.
@@ -93,9 +97,24 @@ python main.py destroy           end of term: removes only what this tool create
 against a real lab (2026-12-24), and that run fixed several things that no offline test could see
 (see "Lessons from running it" below).
 
+## Remote Desktop
+
+"remote_desktop": {"enable": true, "roles": ["domain_controller", "workstation"]} in the config used to
+be read by nothing. The build now turns RDP on in those machines (connections allowed, Network Level
+Authentication required, the built-in firewall rules opened, the service running, a listener on 3389
+confirmed) and `verify` checks the same. The router is never a target: it is the lab's only door to the
+outside, and `validate` refuses it. The lab switch is private, so connect from one lab machine to another
+(mstsc /v:AcmePDC01); only administrators may sign in until someone joins "Remote Desktop Users", which
+makes a good first exercise. Status: unit-tested; not yet run on real VMs.
+
 ## The security baseline
 
-After the base GPO the build adds "<NETBIOS> Security Baseline - Computers" (linked to the domain
+STATUS: off by default, pending a live test. It is written and unit-tested but has never run on real
+VMs, so "security_baseline": {"enabled": false} ships in the config. To try it set enabled to true and
+build (or `baseline apply` on a running lab), then `verify`. Once a build with it on passes verify, it
+should be turned on by default (see "Planned" below).
+
+With it on, after the base GPO the build adds "<NETBIOS> Security Baseline - Computers" (linked to the domain
 root) and "... - Domain Controllers" (linked to the Domain Controllers OU), plus an advanced audit
 policy on each domain computer. Every value is a registry-backed policy set with Set-GPRegistryValue,
 the mechanism already proven live for the logon banner; the audit policy is set with auditpol by
@@ -203,8 +222,9 @@ join, the baseline GPO, a lab client reaching the internet through the router, a
 
 Written and unit-tested, not yet run live: generated passwords in a fresh build (the pre-existing lab
 predates them), a full rebuild with the fixes above, the resource profiles (`--profile small`,
-`resize`) and the security baseline (`baseline`, `baseline apply`, the build phase and its `verify`
-checks). The first live build of each may find a setting that needs adjusting.
+`resize`), Remote Desktop (`remote_desktop` in the config) and the security baseline (`baseline`,
+`baseline apply`, the build phase and its `verify` checks). The first live build of each may find a
+setting that needs adjusting. The security baseline ships OFF until that build has passed `verify`.
 
 Known issue: an old Windows 11 evaluation ISO can come up already expired, and Windows then powers
 the VM off about every hour. The build checks each VM's license and says so; use a current ISO.
@@ -213,17 +233,21 @@ the VM off about every hour. The build checks each VM's license and says so; use
 
 # Planned
 
-These are the next chapters of the curriculum, from the original design; none is wired into `build`
-yet:
+The first item below is already built and only waits for a live test; the rest are the next chapters
+of the curriculum, from the original design, and none of them is wired into `build` yet.
 
+* NEXT, needs a live build: prove the security baseline. Set "security_baseline": {"enabled": true},
+  build (or `baseline apply`), run `verify`, fix whatever the first run finds (a setting that cannot be
+  applied is reported by id and can be skipped), and when it passes turn it ON BY DEFAULT in the shipped
+  config. Until then it ships off.
+* More security after that: the rest of a CIS / Microsoft baseline (the built-in Administrator rename,
+  LAPS, fine-grained password policy), AD hygiene checks.
 * Storage server (AcmePDC02): five 30 GB disks and one 50 GB disk, a storage pool with parity
   ("RAID-like") volumes alongside a simple volume, and shares on each.
 * Failure simulation: lose a simple disk (data loss) and a parity disk (degraded but available), then
   repair and rebuild, to teach why resilient storage matters.
 * Backup and recovery: Windows Server Backup jobs, file-level restore, restore to another volume,
   and a disaster-recovery exercise.
-* More security: the rest of a CIS / Microsoft baseline (the built-in Administrator rename,
-  LAPS, fine-grained password policy), AD hygiene checks. (The first baseline is built; see above.)
 * Several independent labs per host, so every student can have their own. (Golden images and the
   "small" resource profile, the other halves of "faster, smaller", are built; see above.)
 

@@ -333,6 +333,14 @@ def get_gpo_config():
     return load_config().get("gpo", {})
 
 
+def get_remote_desktop_config() -> dict:
+    """remote_desktop: {enable, roles}.  Off unless the config turns it on (see infrastructure/remote_desktop.py)."""
+    cfg = {"enable": False, "roles": ["domain_controller", "workstation"]}
+    cfg.update({k: v for k, v in load_config().get("remote_desktop", {}).items() if not k.startswith("_")})
+    cfg["roles"] = list(cfg["roles"] or [])
+    return cfg
+
+
 def get_security_baseline_config() -> dict:
     """security_baseline: {enabled, skip}.  Off unless the config turns it on (see infrastructure/security_baseline.py)."""
     cfg = {"enabled": False, "skip": []}

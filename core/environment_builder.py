@@ -30,6 +30,7 @@ from domain.user_manager      import create_users_and_groups
 from domain.dns_records       import configure_dns_records
 from domain.dhcp_reservations import configure_dhcp_reservations
 from infrastructure.gpo_manager  import configure_gpo
+from infrastructure.remote_desktop import configure_remote_desktop
 from infrastructure.security_baseline import configure_security_baseline
 from infrastructure.domain_join  import join_workstations_to_domain
 from infrastructure.shares       import setup_shares
@@ -113,6 +114,10 @@ def join_domain_phase():
         raise RuntimeError("Workstation failed to join domain")
 
 
+def enable_remote_desktop():
+    configure_remote_desktop()           # no-op unless remote_desktop.enable
+
+
 def apply_policies():
     configure_gpo()
 
@@ -178,6 +183,7 @@ def build_lab(only: str | None = None, ram_headroom_gb: int | None = None):
             ("VM Deployment",     deploy_vms),
             ("Infrastructure",    configure_infrastructure),
             ("Domain Join",       join_domain_phase),
+            ("Remote Desktop",    enable_remote_desktop),
             ("Group Policy",      apply_policies),
             ("Security Baseline", apply_security_baseline),
             ("Post Validation",   validate_environment_post),

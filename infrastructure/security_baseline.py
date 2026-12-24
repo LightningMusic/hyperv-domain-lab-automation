@@ -19,7 +19,12 @@ off, to demonstrate relaying) is turned off with its id in "security_baseline": 
 
 Deliberately NOT here: renaming the built-in Administrator (this tool signs in as it), LSA protection
 (it blocks the credential-theft tools a security class wants to demonstrate), and anything that closes
-a port a lab role needs.  Written and unit-tested; not yet run on real VMs.
+a port a lab role needs.
+
+STATUS: written and unit-tested, NOT yet run on real VMs, so it ships OFF ("security_baseline": {"enabled":
+false}).  Turn it on, build (or `baseline apply` on a running lab) and `verify`; once that passes the plan
+is to ship it ON.  `enabled()` is the single switch: the build phase, `baseline apply` and `verify` all
+follow it.
 """
 from __future__ import annotations
 
@@ -271,6 +276,9 @@ def describe() -> list[str]:
     skip = set(config()["skip"])
     lines = [f"  The security baseline is {'ON' if enabled() else 'OFF'} (security_baseline.enabled in the config)."
              + (f" Skipped: {', '.join(sorted(skip))}." if skip else "")]
+    if not enabled():
+        lines.append("  It ships OFF until a live build has proven it. To try it, set \"security_baseline\": {\"enabled\": true},")
+        lines.append("  then build, or run 'python main.py baseline apply' on a lab that is built and running.")
     for kind in (COMPUTERS, DOMAIN_CONTROLLERS):
         lines += ["", f"  GPO '{names[kind]}', linked to {targets[kind]}"]
         area = None
@@ -305,7 +313,8 @@ def apply_to_lab(facts: dict | None = None, run=None) -> int:
     present = {v["Name"]: v for v in facts.get("vms", [])}
     dc = cl.get_dc_name()
     if not enabled():
-        print("\n  ! The baseline is turned off (security_baseline.enabled in the config); nothing was changed.\n")
+        print("\n  ! The baseline is turned off, as it ships until a live build has proven it; nothing was changed.\n"
+              "    To try it, set \"security_baseline\": {\"enabled\": true} in ACME_Automation_Steps.json and run this again.\n")
         return 1
     if not (present.get(dc, {}).get("Owned") and present[dc].get("State") == "Running"):
         print(f"\n  ! {dc} must exist, belong to this lab and be running (python main.py start); nothing was changed.\n")

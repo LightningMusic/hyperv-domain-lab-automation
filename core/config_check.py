@@ -296,6 +296,28 @@ def validate(cfg: dict) -> list[Issue]:
             elif reserve < 2:
                 warn(f"{where}.ram_headroom_gb", f"{reserve} GB left for the host is very little; the host itself will start paging")
 
+    # ── Remote Desktop ───────────────────────────────────────────────────────
+    rd = cfg.get("remote_desktop") or {}
+    if not isinstance(rd, dict):
+        err("remote_desktop", "must be an object: {\"enable\": true, \"roles\": [\"domain_controller\", \"workstation\"]}")
+        rd = {}
+    if "enable" in rd and not isinstance(rd["enable"], bool):
+        err("remote_desktop.enable", "must be true or false")
+    rd_roles = rd.get("roles", ["domain_controller", "workstation"])
+    if not isinstance(rd_roles, list):
+        err("remote_desktop.roles", "must be a list of roles, e.g. [\"domain_controller\", \"workstation\"]")
+        rd_roles = []
+    for j, role in enumerate(rd_roles):
+        if role == "router":
+            err(f"remote_desktop.roles[{j}]", "the router is the lab's only door to the outside (its Uplink NIC is on the Default "
+                                              "Switch); Remote Desktop is never turned on there")
+        elif role not in ("domain_controller", "workstation"):
+            err(f"remote_desktop.roles[{j}]", f"'{role}' is not a role Remote Desktop is set up on (choose domain_controller and/or workstation)")
+        elif role not in by_role:
+            warn(f"remote_desktop.roles[{j}]", f"no VM has the role '{role}', so there is nothing to turn it on for")
+    if rd.get("enable") is True and not rd_roles:
+        warn("remote_desktop.roles", "Remote Desktop is enabled for no machine")
+
     # ── Security baseline ────────────────────────────────────────────────────
     sbl = cfg.get("security_baseline") or {}
     if not isinstance(sbl, dict):

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 import config_loader as cl
 from domain.dn import domain_dn, ou_dn
+from infrastructure import remote_desktop as rdp
 from infrastructure import security_baseline as sb
 from infrastructure.gpo_manager import GPO_NAME
 from infrastructure.shares import _to_local_home_path
@@ -108,6 +109,7 @@ class Expectations:
     lab_switch: str = ""
     uplink_id: str = ""                            # GUID of the Default Switch the router's Uplink NIC attaches to
     baseline: dict = field(default_factory=lambda: {"enabled": False})   # the security baseline (infrastructure/security_baseline.py)
+    rdp: dict = field(default_factory=lambda: {"enabled": False, "vms": []})   # Remote Desktop (infrastructure/remote_desktop.py)
 
     @staticmethod
     def from_config() -> "Expectations":
@@ -162,6 +164,7 @@ class Expectations:
                  if v],
             lab_switch=cl.get_internal_switch(), uplink_id=cl.get_uplink_switch_id().lower(),
             baseline=_baseline_expectations(),
+            rdp={"enabled": rdp.enabled(), "vms": rdp.targets() if rdp.enabled() else []},
         )
 
 
@@ -181,6 +184,8 @@ def _baseline_expectations() -> dict:
 def build_probes(exp: Expectations) -> dict:
     """The exact scripts run on each VM, rendered from the expectations."""
     probes = _core_probes(exp)
+    if exp.rdp["vms"]:
+        probes["rdp"] = render("probes/rdp")
     if exp.baseline["enabled"]:
         b = exp.baseline
         probes["dc_baseline"] = render(
@@ -390,6 +395,29 @@ def eval_ws_effective(text: str, exp: Expectations) -> list:
     return _eval_effective(text, exp.ws_vm, exp.baseline["ws_rows"], exp.baseline["ws_audit"])
 
 
+def _eval_rdp(text: str, vm: str) -> list:
+    kv = parse_kv(text)
+    g = "remote desktop"
+    reach = {"firewall rule enabled": _truthy(kv.get("rdp_firewall")), "service running": kv.get("rdp_service") == "Running",
+             "listening on 3389": _truthy(kv.get("rdp_listening"))}
+    missing = [k for k, ok in reach.items() if not ok]
+    return [
+        _check(g, f"Remote Desktop is on in {vm} and requires NLA", _truthy(kv.get("rdp_allowed")) and _truthy(kv.get("rdp_nla")),
+               "connections allowed, Network Level Authentication required",
+               f"allowed={kv.get('rdp_allowed')} nla={kv.get('rdp_nla')} (the build turns it on; remote_desktop.enable in the config)"),
+        _check(g, f"Remote Desktop is reachable in {vm}", not missing, "firewall open, service running, listening on 3389",
+               "missing: " + ", ".join(missing)),
+    ]
+
+
+def eval_dc_rdp(text: str, exp: Expectations) -> list:
+    return _eval_rdp(text, exp.dc_vm)
+
+
+def eval_ws_rdp(text: str, exp: Expectations) -> list:
+    return _eval_rdp(text, exp.ws_vm)
+
+
 def eval_workstation(text: str, exp: Expectations) -> list:
     kv = parse_kv(text)
     g = "workstation"
@@ -560,11 +588,15 @@ def run_verify(exp: Expectations | None = None) -> list:
         results += _run_probe(exp.dc_vm, probes["dc_core"], eval_dc_core, exp, "domain controller")
         results += _run_probe(exp.dc_vm, probes["dc_directory"], eval_dc_directory, exp, "directory")
         results += _run_probe(exp.dc_vm, probes["dc_services"], eval_dc_services, exp, "services")
+        if exp.dc_vm in exp.rdp["vms"]:
+            results += _run_probe(exp.dc_vm, probes["rdp"], eval_dc_rdp, exp, "remote desktop")
         if "dc_baseline" in probes:
             results += _run_probe(exp.dc_vm, probes["dc_baseline"], eval_dc_baseline, exp, "security baseline")
             results += _run_probe(exp.dc_vm, probes["dc_effective"], eval_dc_effective, exp, "security baseline")
     if need(exp.ws_vm, "workstation"):
         results += _run_probe(exp.ws_vm, probes["workstation"], eval_workstation, exp, "workstation")
+        if exp.ws_vm in exp.rdp["vms"]:
+            results += _run_probe(exp.ws_vm, probes["rdp"], eval_ws_rdp, exp, "remote desktop")
         if "ws_effective" in probes:
             results += _run_probe(exp.ws_vm, probes["ws_effective"], eval_ws_effective, exp, "security baseline")
     results += _license_results(list(running))

@@ -146,9 +146,9 @@
   },
 
   "security_baseline": {
-    "enabled": true,
+    "enabled": false,
     "skip":    [],
-    "_note":   "Hardening Group Policy (SMB signing, NTLMv2, firewall, logging, LDAP signing ...) plus advanced audit policy, applied after the base GPO. See what it sets and why with: python main.py baseline. To leave a setting out for an exercise (e.g. SMB signing, to demonstrate relaying) put its id in skip, e.g. [\"smb-signing\"]; 'audit-policy' skips the whole audit set. Put it on a lab that is already built and running with: python main.py baseline apply."
+    "_note":   "OFF until a live build has proven it: it has only been unit-tested. Once a build with it ON passes 'python main.py verify', the plan is to ship it ON. Hardening Group Policy (SMB signing, NTLMv2, firewall, logging, LDAP signing ...) plus advanced audit policy, applied after the base GPO. See what it sets and why with: python main.py baseline. To leave a setting out for an exercise (e.g. SMB signing, to demonstrate relaying) put its id in skip, e.g. [\"smb-signing\"]; 'audit-policy' skips the whole audit set. To try it: set enabled to true, then build, or run 'python main.py baseline apply' on a lab that is built and running."
   },
 
   "domain_join": {
@@ -156,7 +156,11 @@
     "target_ou":    "CorporateOffice/Computers"
   },
 
-  "remote_desktop": { "enable": true },
+  "remote_desktop": {
+    "enable": true,
+    "roles":  ["domain_controller", "workstation"],
+    "_note":  "Turns Remote Desktop on, with Network Level Authentication required, on the listed machines (never the router: it is the lab's only door to the outside). The lab switch is private, so connect from one lab machine to another (mstsc /v:AcmePDC01). Only administrators may sign in until someone is added to the local 'Remote Desktop Users' group. false turns it off."
+  },
 
   "logging": { "log_file": "acme_deployment.log" }
 }

@@ -24,7 +24,8 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | Per-build generated passwords (nothing secret in the config or git) | Written and unit-tested; **not yet run in a fresh live build** (the pre-existing lab predates them) |
 | Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
 | Resource profiles (`profiles`, `resize`, `--profile small`: the lab in about 10 GB of free RAM instead of 18) | Written and unit-tested; **not yet run on real VMs** |
-| Security baseline (hardening GPOs: SMB signing, NTLMv2, firewall, LDAP signing, logging; advanced audit policy; `baseline`, `baseline apply`, checked by `verify`) | Written and unit-tested; **not yet run on real VMs** |
+| Security baseline (hardening GPOs: SMB signing, NTLMv2, firewall, LDAP signing, logging; advanced audit policy; `baseline`, `baseline apply`, checked by `verify`) | Written and unit-tested; **ships OFF, pending a live test.** Plan: turn it on by default once a build with it on passes `verify` |
+| Remote Desktop on the domain controller and workstation (`remote_desktop` in the config) | Written and unit-tested; **not yet run on real VMs** |
 
 "Proven" means it ran end to end on a Hyper-V host and the result was inspected by hand.
 
@@ -84,11 +85,11 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 |---|---|
 | `validate` | Reads the config file only (no host needed) and reports mistakes: addresses outside the subnet, gateway/DNS that do not match the router/DC, duplicate names or IPs, OUs listed before their parent, users in OUs that do not exist, a workstation that is not defined... Exit 1 on any error; `preflight` and `build` run it first |
 | `preflight` | Read-only host audit: config consistent, Hyper-V running, ISOs present, disk, RAM, VM specs meet OS minimums, no name/switch collisions, lab subnet free on the host |
-| `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, GPO, security baseline, final checks |
+| `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, Remote Desktop, GPO, security baseline (off by default), final checks |
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
 | `verify` | Read-only. On the Hyper-V side: hardware matches the config, **every NIC is on the private lab switch (only the router also has the uplink)**, no install media left mounted, memory capped. Inside the running VMs: services, AD, DNS, DHCP, shares, GPO, domain join, internet through the router, license. Exits 1 on any failure. Never starts a VM |
 | `credentials` | Prints the generated lab passwords (the only command that ever shows them) |
-| `baseline [apply]` | `baseline` lists what the security baseline sets and why (read-only, no host needed); `baseline apply` puts it on a lab that is built and running. The build applies it automatically; `verify` checks it |
+| `baseline [apply]` | `baseline` lists what the security baseline sets and why (read-only, no host needed); `baseline apply` puts it on a lab that is built and running. The baseline ships **off** until a live build has proven it: with `security_baseline.enabled` true the build applies it and `verify` checks it |
 | `profiles` | Read-only. What each resource profile needs (`standard`, `small`...), which of them fit the free RAM right now, and whether the lab that is built has the size the active profile asks for |
 | `resize [--profile NAME]` | Gives a **stopped** lab the memory sizes of a profile: memory only, nothing is rebuilt or deleted (`--dry-run` previews) |
 | `start [--no-wait]` | Starts the lab in dependency order (router, domain controller, workstation) and waits for each guest's role to be up; refuses if free RAM is short (and says which profile would fit) |
@@ -159,9 +160,34 @@ python main.py start --profile small     # or set "resource_profile": "small" in
   desktop (the router's 1 GB is above Server Core's), so expect it to be tight with many users. Everything
   that decides what fits, and what `resize` would do, is unit-tested.
 
+### Remote Desktop
+
+`"remote_desktop": {"enable": true, "roles": ["domain_controller", "workstation"]}` in the config (it
+used to be read by nothing, so RDP was never turned on). The build now has a **Remote Desktop** phase,
+after the domain join, that on each listed machine: allows RDP connections, **requires Network Level
+Authentication**, opens the built-in "Remote Desktop" firewall rules (addressed by resource id, so it works
+on any Windows language), makes sure the service runs, and checks that something is listening on port
+3389. `verify` checks the same on each machine.
+
+* **Never on the router.** It is the lab's only door to the outside (its Uplink NIC is on the Default
+  Switch), and `validate` refuses `"router"` in `roles`.
+* **Connect from one lab machine to another** (`mstsc /v:AcmePDC01` from the workstation). The lab switch is
+  private, so the host has no network route to the VMs, by design.
+* **Only administrators may sign in** at first. Putting a user such as `SecTest` into the local *Remote
+  Desktop Users* group is a good first class exercise.
+* NLA is set by this phase itself, so it does not depend on the security baseline (which also requires it).
+  `"enable": false` turns the phase off. Written and unit-tested; **not yet run on real VMs**.
+
 ### The security baseline (hardening as Group Policy)
 
-After the base policy, the build adds two GPOs and an audit policy, all listed in one table in the code
+> **Off by default, pending a live test.** It is written and unit-tested but has never run on real VMs, so
+> it ships with `"security_baseline": {"enabled": false}`. To try it, set `enabled` to `true` and build (or
+> run `python main.py baseline apply` on a lab that is built and running), then `python main.py verify`.
+> **Once a build with it on passes `verify`, the plan is to ship it on by default** (it is on the roadmap in
+> [Project-Overview.txt](Project-Overview.txt)). While it is off, `build` skips it, `verify` does not expect
+> it, and `baseline` still lists everything it would do.
+
+With it on, the build adds two GPOs and an audit policy after the base policy, all listed in one table in the code
 ([`infrastructure/security_baseline.py`](infrastructure/security_baseline.py)) so that what is applied,
 what `verify` expects and this page cannot drift apart:
 
@@ -209,8 +235,8 @@ python main.py verify              # checks the GPOs, their links, their values,
 * **Deliberately left out:** renaming the built-in Administrator (this tool signs in as it), LSA protection
   (it blocks the credential-theft tools a security class wants to demonstrate), and anything that closes a
   port a lab role needs. The router is not domain-joined and gets none of this.
-* Written and unit-tested; **not yet run on real VMs**, so the first live build may find settings that need
-  adjusting (that is what `skip` is for). `"security_baseline": {"enabled": false}` turns the phase off.
+* Because it has not run on real VMs, the first live build may find settings that need adjusting (that is
+  what `skip` is for: a value that cannot be applied stops the build and names the id to skip).
 
 ### Golden images (rebuild in minutes, not an hour)
 
@@ -315,11 +341,13 @@ core/
   verify.py                `verify`: probes + evaluators
   lifecycle.py             start / stop / snapshot / restore
   golden.py                golden images: build, check, delete, status
+  profiles.py              resource profiles: what fits the free RAM, `resize`
   config_check.py          `validate`: catches config mistakes before a build
   teardown.py              `destroy` and `doctor`
   credentials.py           per-build generated passwords (.secrets/, never in git)
 domain/                    AD install, DHCP, DNS records, OUs, users, DN helpers
-infrastructure/            domain join, shares, baseline GPO (+ storage/failure-simulator code, not yet wired)
+infrastructure/            domain join, shares, baseline GPO, Remote Desktop, security baseline (off by default)
+                           (+ storage/failure-simulator code, not yet wired)
 scripts/                   the PowerShell, as real .ps1 files:
   host/                      runs on the Hyper-V host (create VMs, host facts, ISO builder ...)
   guest/                     runs inside a lab VM and changes it (router, DC and client networking, data volume)
@@ -338,8 +366,9 @@ install_media/             put the evaluation ISOs here (gitignored)
   warning, not a failure.
 * The built-in Administrator is not renamed, and drive mappings and wallpaper are not applied: the tool
   signs in as that account, and real drive maps need Group Policy Preferences.
-* The GPO is a small baseline (account policy, logon banner, inactivity timeout), not a full CIS / Microsoft
-  baseline yet.
+* The GPO that is always applied is a small baseline (account policy, logon banner, inactivity timeout). The
+  hardening security baseline is written but ships **off** until a live build has proven it (see above), and
+  is still not a full CIS / Microsoft baseline.
 * `AcmePDC02` (storage) is defined in the config but not built.
 
 ## Disclaimer

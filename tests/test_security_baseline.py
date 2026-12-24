@@ -163,9 +163,37 @@ class PlanTests(ConfigCase):
             self.assertFalse(sb.enabled())
             self.assertEqual(sb.config(), {"enabled": False, "skip": []})
 
-    def test_the_shipped_config_turns_it_on(self):
-        self.assertIs(SHIPPED["security_baseline"]["enabled"], True)
+    def test_the_shipped_config_has_it_off_until_a_live_build_proves_it(self):
+        # Decision (2026-12-24): ships OFF; turn it on by default once a build with it on passes `verify`.
+        self.assertIs(SHIPPED["security_baseline"]["enabled"], False)
         self.assertEqual(SHIPPED["security_baseline"]["skip"], [])
+        with m.patch.object(cl, "load_config", return_value=SHIPPED):
+            self.assertFalse(sb.enabled())
+
+    def test_the_docs_say_it_is_pending_a_live_test_and_should_be_turned_on_once_it_passes(self):
+        readme = (cl.PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+        overview = (cl.PROJECT_ROOT / "Project-Overview.txt").read_text(encoding="utf-8")
+        self.assertIn("Off by default, pending a live test", readme)
+        self.assertIn("turn it on by default once a build with it on passes `verify`", readme)
+        self.assertIn("ON BY DEFAULT", overview, "the roadmap must keep the 'turn it on by default' item")
+        self.assertIn("pending a live test", overview)
+        self.assertIn("OFF until a live build has proven it", SHIPPED["security_baseline"]["_note"])
+
+    def test_while_it_is_off_the_build_and_verify_ignore_it(self):
+        with m.patch.object(cl, "load_config", return_value=SHIPPED):
+            self.assertEqual(v.Expectations.from_config().baseline, {"enabled": False})
+            self.assertEqual([k for k in v.build_probes(v.Expectations.from_config()) if "baseline" in k or k.endswith("_effective")], [])
+            guest = FakeGuest()
+            _, text = quiet(sb.configure_security_baseline, run=guest)
+        self.assertEqual(guest.calls, [])
+        self.assertIn("Disabled", text)
+
+    def test_describe_says_why_it_is_off_and_how_to_try_it(self):
+        with m.patch.object(cl, "load_config", return_value=SHIPPED):
+            text = "\n".join(sb.describe())
+        self.assertIn("is OFF", text)
+        self.assertIn("until a live build has proven it", text)
+        self.assertIn("baseline apply", text)
 
     def test_setting_for_finds_the_owner_of_a_value(self):
         self.assertEqual(sb.setting_for(r"HKLM\SYSTEM\CurrentControlSet\Control\Lsa", "NoLMHash").id, "no-lm-hash")
