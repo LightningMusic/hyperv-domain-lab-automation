@@ -43,7 +43,7 @@ def good_services():
     lines += ["forwarders=1.1.1.1,8.8.8.8",
               f"scope|{s['name']}|{s['start']}|{s['end']}|Active",
               f"opt3={s['router']}", f"opt6={s['dns']}", f"opt15={s['dns_domain']}",
-              f"reservation|{EXP.reservation_ip}|00-15-5d-86-73-67|{EXP.ws_vm}", "dhcp_authorized=True"]
+              f"reservation|{EXP.reservation_ip}|00-15-5d-86-73-67|{EXP.ws_vm}", "dhcp_authorized=True", "dhcp_servicing=True"]
     lines += [f"share|{n}|{p}|True" for n, p in EXP.shares]
     lines += [f"home|{p}|True" for p in EXP.home_paths]
     lines += ["data_volume=Fixed/NTFS", "gpo_exists=True", "gpo_linked=True"]

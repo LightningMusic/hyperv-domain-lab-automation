@@ -129,7 +129,7 @@ class FakeHost:
 
     def wait_ready(self, name, timeout_minutes):
         self.waited.append(name)
-        return True
+        return True, "ok"
 
     def patches(self):
         return [m.patch.object(lc, "run_ps", self.run_ps), m.patch.object(lc, "start_vm", self.start_vm),
@@ -190,21 +190,119 @@ class StartTests(HostCase):
         self.assertEqual((rc, self.host.started), (1, []))
 
 
+    def test_a_vm_that_started_but_is_not_ready_fails_the_command(self):
+        self.host.wait_ready = lambda name, timeout_minutes: (False, "no DHCP lease yet") if name == WS else (True, "ok")
+        with m.patch.object(lc, "_wait_ready", self.host.wait_ready):
+            rc, out = self.quiet(lc.start_lab, facts=facts())
+        self.assertEqual(rc, 1)
+        self.assertIn("NOT ready", out)
+        self.assertIn("no DHCP lease yet", out)
+        self.assertEqual(len(self.host.started), 3, "the others are still started")
+
+
+class Clock:
+    """A fake clock so the readiness loop runs instantly."""
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
 class ReadinessTests(unittest.TestCase):
+    def wait(self, name, probe, repair=None, minutes=10, answers=True):
+        clock, repairs = Clock(), []
+        with m.patch("config_loader.get_admin_password", return_value="x"), \
+             m.patch.object(lc, "is_windows_installed", return_value=answers):
+            result = lc._wait_ready(name, minutes, sleep=clock.sleep, now=clock.now, probe=probe,
+                                    repair=repair or repairs.append)
+        return result, repairs, clock.t
+
     def test_no_stored_credentials_means_cannot_tell(self):
         from core import credentials
         with m.patch("config_loader.get_admin_password", side_effect=credentials.CredentialsError("none")), \
              m.patch.object(lc, "is_windows_installed") as ready:
-            self.assertIsNone(lc._wait_ready(DC, 5))
+            self.assertEqual(lc._wait_ready(DC, 5), (None, ""))
             ready.assert_not_called()
 
-    def test_ready_and_timeout(self):
-        with m.patch("config_loader.get_admin_password", return_value="x"):
-            with m.patch.object(lc, "is_windows_installed", return_value=True):
-                self.assertTrue(lc._wait_ready(DC, 5))
-            clock = iter(range(0, 10_000, 100))
-            with m.patch.object(lc, "is_windows_installed", return_value=False):
-                self.assertFalse(lc._wait_ready(DC, 5, sleep=lambda s: None, now=lambda: next(clock)))
+    def test_ready_immediately(self):
+        result, repairs, _ = self.wait(DC, lambda n: (True, "all good"))
+        self.assertEqual(result, (True, "all good"))
+        self.assertEqual(repairs, [])
+
+    def test_a_guest_that_never_answers_times_out_with_a_reason(self):
+        (ok, detail), _, elapsed = self.wait(DC, lambda n: (True, ""), answers=False, minutes=5)
+        self.assertFalse(ok)
+        self.assertIn("not answering", detail)
+        self.assertGreaterEqual(elapsed, 300)
+
+    def test_a_dc_still_starting_is_waited_for_not_poked(self):
+        states = iter([(False, "not running yet: DHCPServer"), (False, "not running yet: DNS"), (True, "all services running, DHCP serving")])
+        result, repairs, _ = self.wait(DC, lambda n: next(states))
+        self.assertTrue(result[0])
+        self.assertEqual(repairs, [], "a service that is merely starting only needs time")
+
+    def test_a_dhcp_server_that_gave_up_is_restarted_not_just_waited_for(self):
+        # exactly what happened live: DHCP started before AD DS, logged 'Authorization failure, stopped servicing'
+        stuck = (False, "DHCP server is running but stopped servicing (it started before Active Directory was up)")
+        states = iter([stuck, stuck, (True, "all services running, DHCP serving")])
+        result, repairs, _ = self.wait(DC, lambda n: next(states))
+        self.assertTrue(result[0])
+        self.assertEqual(repairs, [DC])
+
+    def test_a_workstation_without_a_lease_is_asked_to_renew_about_once_a_minute(self):
+        calls = {"n": 0}
+
+        def probe(n):
+            calls["n"] += 1
+            return (True, "address 192.168.4.100") if calls["n"] > 12 else (False, "no DHCP lease yet (address 169.254.86.147)")
+        result, repairs, elapsed = self.wait(WS, probe)
+        self.assertTrue(result[0])
+        self.assertGreaterEqual(len(repairs), 2)
+        self.assertLessEqual(len(repairs), 4, "not hammered: at most one repair a minute")
+
+    def test_a_failing_repair_does_not_stop_the_wait(self):
+        def boom(name):
+            raise RuntimeError("no lease yet")
+        (ok, detail), _, _ = self.wait(WS, lambda n: (False, "no DHCP lease yet"), repair=boom, minutes=3)
+        self.assertFalse(ok)
+        self.assertEqual(detail, "no DHCP lease yet")
+
+    def test_a_probe_that_errors_is_a_not_ready_not_a_crash(self):
+        def probe(n):
+            raise RuntimeError("PSDirect timed out")
+        (ok, detail), _, _ = self.wait(ROUTER, probe, minutes=1)
+        self.assertFalse(ok)
+        self.assertIn("readiness check failed", detail)
+
+    def test_parse_ready(self):
+        self.assertEqual(lc.parse_ready("ready=True\ndetail=fine"), (True, "fine"))
+        self.assertEqual(lc.parse_ready("ready=False\ndetail=x=y"), (False, "x=y"))
+        self.assertEqual(lc.parse_ready(""), (False, ""))
+        self.assertEqual(lc.parse_ready(None), (False, ""))
+
+    def test_every_role_has_a_probe_and_a_vm_of_unknown_role_is_not_blocked(self):
+        self.assertEqual(set(lc.READY_PROBES), {"router", "domain_controller", "workstation"})
+        with m.patch.object(lc, "_role_of", return_value="storage"):
+            self.assertTrue(lc.guest_ready("whatever")[0])
+
+    def test_guest_ready_runs_the_probe_for_the_vms_role(self):
+        for vm_name, probe in ((ROUTER, "ready_router"), (DC, "ready_dc"), (WS, "ready_workstation")):
+            with m.patch.object(lc, "exec_in_vm", return_value="ready=True\ndetail=ok") as run:
+                self.assertEqual(lc.guest_ready(vm_name), (True, "ok"))
+            self.assertEqual(run.call_args.args[1], lc.render(f"probes/{probe}"))
+
+    def test_the_repairs_run_the_right_guest_scripts(self):
+        for vm_name, script in ((WS, "guest/dhcp_renew"), (DC, "guest/dhcp_restart")):
+            with m.patch.object(lc, "exec_in_vm") as run:
+                lc._repair(vm_name)
+            self.assertEqual(run.call_args.args[1], lc.render(script))
+        with m.patch.object(lc, "exec_in_vm") as run:
+            lc._repair(ROUTER)
+        run.assert_not_called()
 
 
 class StopTests(HostCase):

@@ -283,6 +283,9 @@ def eval_dc_services(text: str, exp: Expectations) -> list:
                           f"{row[1]}-{row[2]} {row[3]}, expected {s['start']}-{s['end']} Active"))
     out.append(_check(g, "Server authorized in Active Directory", _truthy(kv.get("dhcp_authorized")),
                       "authorized", "not authorized (it would hand out no leases)"))
+    out.append(_check(g, "Server is actually serving (passed its last authorization check)", _truthy(kv.get("dhcp_servicing")),
+                      "serving", "stopped servicing: it started before Active Directory was up and gave up; "
+                                 "restart it with Restart-Service DHCPServer ('python main.py start' does this for you)"))
     out.append(_check(g, "Scope options: router, DNS server, DNS domain",
                       kv.get("opt3") == s["router"] and kv.get("opt6") == s["dns"]
                       and kv.get("opt15", "").lower() == s["dns_domain"].lower(),

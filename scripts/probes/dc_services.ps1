@@ -20,6 +20,7 @@ if ($s) {
     foreach ($r in Get-DhcpServerv4Reservation -ScopeId $id -ErrorAction SilentlyContinue) { "reservation|$($r.IPAddress)|$($r.ClientId)|$($r.Name)" }
 } else { "scope|MISSING" }
 "dhcp_authorized=" + [bool](Get-DhcpServerInDC -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress.IPAddressToString -eq __DC_IP__ })
+#include probes/_dhcp_servicing
 
 foreach ($n in __SHARES__) {
     $x = Get-SmbShare -Name $n -ErrorAction SilentlyContinue
@@ -33,4 +34,5 @@ Import-Module GroupPolicy
 $g = Get-GPO -Name __GPO__ -ErrorAction SilentlyContinue
 "gpo_exists=" + [bool]$g
 "gpo_linked=" + [bool]((Get-GPInheritance -Target __DOMAIN_DN__).GpoLinks | Where-Object { $_.DisplayName -eq __GPO__ -and $_.Enabled })
-foreach ($v in Get-GPRegistryValue -Name __GPO__ -Key 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue) { "gpoval|$($v.ValueName)|$($v.Value)" }
+# Get-GPRegistryValue hands back a registry string with its terminating NUL (char 0) attached; the policy itself is exact.
+foreach ($v in Get-GPRegistryValue -Name __GPO__ -Key 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue) { "gpoval|$($v.ValueName)|$(([string]$v.Value).TrimEnd([char]0))" }

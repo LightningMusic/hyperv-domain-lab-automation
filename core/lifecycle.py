@@ -13,8 +13,10 @@ without Hyper-V.  Safety is the same as everywhere else in this tool: only VMs t
 and only checkpoints whose name carries this lab's tag ("hvlab:acme:NAME"); anything else on
 the host is never started, stopped, restored or deleted.
 
-NOT yet exercised against a live lab (the VMs were off when this was written): the planning
-and the PowerShell syntax are tested; the Hyper-V calls themselves are one-liners.
+`start` was run live against the real lab on 2026-12-24.  It found that "the guest answers
+PowerShell" is not "the lab is up": a workstation that boots before the DC's DHCP server is
+serving keeps a 169.254.x.x address.  So `start` waits for each VM's ROLE (router: NAT service;
+DC: AD DS, DNS, DHCP, ADWS, Netlogon, KDC; workstation: a real lease, renewed if it has none).
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ import re
 import time
 
 from core import ownership
-from core.hyperv_manager import CORE_VMS, start_vm, is_windows_installed
+from core.hyperv_manager import CORE_VMS, start_vm, is_windows_installed, exec_in_vm
 from core.preflight import host_facts, check_ram
 from config_loader import get_preflight_config
 from utils.logger import get_logger
@@ -164,24 +166,84 @@ def read_snapshots() -> dict:
 
 # ── start / stop ─────────────────────────────────────────────────────────────
 
-def _wait_ready(name: str, timeout_minutes: int, sleep=time.sleep, now=time.time) -> bool | None:
-    """Wait until the guest answers over PowerShell Direct.  None = cannot tell (no stored credentials)."""
+READY_PROBES = {"router": "probes/ready_router", "domain_controller": "probes/ready_dc",
+                "workstation": "probes/ready_workstation"}
+
+
+def parse_ready(output: str) -> tuple[bool, str]:
+    """`ready=True|False` and `detail=...` lines from a readiness probe.  Pure."""
+    kv = {}
+    for line in (output or "").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep:
+            kv[key] = value.strip()
+    return kv.get("ready", "").lower() == "true", kv.get("detail", "")
+
+
+def guest_ready(name: str) -> tuple[bool, str]:
+    """Is the guest's ROLE up, not merely Windows?  (A workstation that boots before the DC's DHCP
+    server is serving comes up with a 169.254.x.x address and no domain; that is not 'ready'.)"""
+    role = _role_of(name)
+    if role not in READY_PROBES:
+        return True, "no readiness probe for this role"
+    return parse_ready(exec_in_vm(name, render(READY_PROBES[role]), return_output=True, timeout=90, quiet=True))
+
+
+def _repair(name: str) -> None:
+    """Nudge a VM that is up but not yet useful.  Each repair is safe to repeat; it raises while it has not worked yet."""
+    role = _role_of(name)
+    if role == "workstation":
+        exec_in_vm(name, render("guest/dhcp_renew"), timeout=90, quiet=True)          # no lease yet: ask again now
+    elif role == "domain_controller":
+        exec_in_vm(name, render("guest/dhcp_restart"), timeout=150, quiet=True)       # DHCP gave up before AD DS was up
+
+
+def _wait_ready(name: str, timeout_minutes: int, sleep=None, now=None, probe=None, repair=None) -> tuple[bool | None, str]:
+    """
+    Wait until the guest answers over PowerShell Direct AND its role is up (see guest_ready).
+    Returns (state, detail): True = ready, False = timed out (detail says what was missing),
+    None = cannot tell (no stored credentials).  A VM that is up but stuck is nudged about once
+    a minute (see _repair): a workstation without a lease asks again (Windows retries only every
+    few minutes), and a DHCP server that gave up before Active Directory was ready is restarted.
+    """
     from core import credentials
     from config_loader import get_admin_password
+    sleep, now = sleep or time.sleep, now or time.time
+    probe, repair = probe or guest_ready, repair or _repair
     try:
         get_admin_password()                  # is_windows_installed() hides errors, so check this up front
     except credentials.CredentialsError:
-        return None
+        return None, ""
     deadline = now() + timeout_minutes * 60
+    last, last_repair = "the guest is not answering yet", -1e9
     while now() < deadline:
         if is_windows_installed(name):
-            return True
+            try:
+                ok, detail = probe(name)
+            except Exception as e:                                   # the guest may still be settling
+                ok, detail = False, "readiness check failed: " + ((str(e).strip().splitlines() or [''])[-1][:120])
+            if ok:
+                return True, detail
+            last = detail
+            # Only a "stopped servicing" DHCP server needs a restart; a service that is merely still starting just needs time.
+            stuck = _role_of(name) == "workstation" or "stopped servicing" in detail
+            if stuck and now() - last_repair >= 60:
+                last_repair = now()
+                try:
+                    repair(name)
+                except Exception:
+                    pass                                              # not fixed yet; the next probe tells
         sleep(15)
-    return False
+    return False, last
+
+
+def _role_of(name: str):
+    from config_loader import get_vms
+    return next((v.get("role") for v in get_vms() if v["name"] == name), None)
 
 
 def start_lab(wait: bool = True, ram_headroom_gb: int | None = None, dry_run: bool = False,
-              timeout_minutes: int = 5, facts: dict | None = None) -> int:
+              timeout_minutes: int = 10, facts: dict | None = None) -> int:
     facts = facts if facts is not None else host_facts()
     plan = plan_start(facts)
     if plan["problems"]:
@@ -200,16 +262,20 @@ def start_lab(wait: bool = True, ram_headroom_gb: int | None = None, dry_run: bo
     if dry_run:
         print("  Dry run: nothing was started.\n")
         return 0
+    all_ready = True
     for name in plan["start"]:
         start_vm(name, first_boot=False)             # never presses the boot key: installed VMs have no media
         if wait:
-            ready = _wait_ready(name, timeout_minutes)
-            print(f"  {name}: " + {True: "up and answering", False: f"started, but not answering after {timeout_minutes} min",
+            ready, detail = _wait_ready(name, timeout_minutes)
+            if ready is False:
+                all_ready = False
+            print(f"  {name}: " + {True: f"up and ready ({detail})" if detail else "up and ready",
+                                   False: f"started, but NOT ready after {timeout_minutes} min: {detail}",
                                    None: "started (no stored credentials, so not waiting for the guest)"}[ready])
         else:
             print(f"  {name}: started")
     print()
-    return 0
+    return 0 if all_ready else 1
 
 
 def stop_lab(force: bool = False, dry_run: bool = False, timeout_minutes: int = 5, facts: dict | None = None) -> int:

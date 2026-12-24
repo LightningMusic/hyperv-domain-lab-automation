@@ -78,10 +78,11 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 
 | Command | What it does |
 |---|---|
-| `preflight` | Read-only host audit: Hyper-V running, ISOs present, disk, RAM, VM specs meet OS minimums, no name/switch collisions, lab subnet free on the host |
+| `validate` | Reads the config file only (no host needed) and reports mistakes: addresses outside the subnet, gateway/DNS that do not match the router/DC, duplicate names or IPs, OUs listed before their parent, users in OUs that do not exist, a workstation that is not defined... Exit 1 on any error; `preflight` and `build` run it first |
+| `preflight` | Read-only host audit: config consistent, Hyper-V running, ISOs present, disk, RAM, VM specs meet OS minimums, no name/switch collisions, lab subnet free on the host |
 | `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, GPO, final checks |
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
-| `verify` | Read-only probes inside the running VMs, compared with the config. Exits 1 on any failure. Never starts a VM |
+| `verify` | Read-only. On the Hyper-V side: hardware matches the config, **every NIC is on the private lab switch (only the router also has the uplink)**, no install media left mounted, memory capped. Inside the running VMs: services, AD, DNS, DHCP, shares, GPO, domain join, internet through the router, license. Exits 1 on any failure. Never starts a VM |
 | `credentials` | Prints the generated lab passwords (the only command that ever shows them) |
 | `start [--no-wait]` | Starts the lab in dependency order (router, domain controller, workstation) and waits for each guest to answer; refuses if free RAM is short |
 | `stop [--force]` | Stops it in the reverse order with a graceful guest shutdown (`--force` powers off) |
@@ -89,6 +90,10 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 | `snapshots` | Lists the snapshot sets and whether each is complete |
 | `restore NAME` | Rolls every lab VM back to a snapshot; everything done since is lost, so you type the name to confirm |
 | `snapshot-delete NAME` | Deletes a snapshot set |
+| `golden status` | The golden images (see below) and whether each is built, ready or out of date |
+| `golden build [IMAGE]` | Installs Windows once in an offline work VM, runs Sysprep, keeps the disk read-only in `golden/` (`--force` rebuilds; refused while a VM is built on the image) |
+| `golden verify [IMAGE]` | Boots a throwaway VM from an image and checks it comes up unattended, licensed, as a differencing disk on the image; then removes it |
+| `golden delete IMAGE` | Removes an image (refused while a VM is built on it) |
 | `status` | The lab's VMs (only objects this tool owns) |
 | `destroy [--dry-run] [--yes]` | Removes the lab's VMs, switch, disks, generated files and generated passwords |
 | `doctor` | Repairs: clears broken ("ghost") VM records left by failed builds, and re-adopts the lab's own switch if a host reboot cleared its ownership note |
@@ -115,6 +120,30 @@ python main.py restore baseline       # when students have broken it
 python main.py destroy                # end of term
 ```
 
+### Golden images (rebuild in minutes, not an hour)
+
+Installing Windows is most of a build's time. With golden images, Windows is installed **once** per
+flavour in an offline work VM, generalized with Sysprep, and kept read-only in `golden/`; every lab VM is
+then a *differencing disk* over it that first-boots with its own name and its own generated password and
+stores only what it changes.
+
+```powershell
+# in ACME_Automation_Steps.json:  "golden_images": { "enabled": true }
+python main.py golden build           # once: server-core, server-desktop, client (about an hour in all)
+python main.py golden verify          # boots a throwaway VM from each image and checks it
+python main.py build                  # now: minutes. (Without the images built first, build makes them.)
+python main.py destroy ; python main.py build     # a fresh lab for the next class, fast
+```
+
+* Off by default; with it off nothing changes. The work VMs have reserved names, carry the ownership tag and
+  have **no network at all**; the throwaway password used to build an image exists only in memory.
+* An image built from an older ISO is reported as out of date (still usable); one that is too small for the
+  config, or the wrong edition, is refused until rebuilt. Images are never rebuilt or deleted while a VM is
+  built on them, and `destroy` leaves them alone.
+* `golden/` is gitignored (it contains Windows). Copy it to another host and its VMs build there too.
+* A differencing disk cannot be larger than its parent, so an image's disk is as large as the biggest
+  `disk_gb` of any VM that uses it (disks are dynamic: the size is a cap, not space used).
+
 ## Safety model
 
 * **Private by construction.** The lab switch is `Private`: no host adapter, no host IP, no host NAT,
@@ -134,6 +163,9 @@ python main.py destroy                # end of term
   (e.g. fixed student accounts) but preflight warns that it is public once committed.
 * **Contained in its folder.** Every path in the config must resolve inside the project; disks are only
   ever deleted from inside it.
+* **Memory is capped.** Each VM's Dynamic Memory maximum is the `ram_gb` in the config (Hyper-V's default
+  is 1 TB), so one runaway guest cannot take the host's RAM. `verify` checks it, and checks the isolation
+  claims above on the Hyper-V side, not only from inside the guests.
 * **Teardown is deliberate.** `--dry-run` shows the plan; the real run needs the ownership tag typed back.
 * **Secrets in logs are masked** (`ConvertTo-SecureString` arguments and unattend passwords).
 
@@ -180,6 +212,8 @@ core/
   environment_builder.py   the build pipeline
   verify.py                `verify`: probes + evaluators
   lifecycle.py             start / stop / snapshot / restore
+  golden.py                golden images: build, check, delete, status
+  config_check.py          `validate`: catches config mistakes before a build
   teardown.py              `destroy` and `doctor`
   credentials.py           per-build generated passwords (.secrets/, never in git)
 domain/                    AD install, DHCP, DNS records, OUs, users, DN helpers

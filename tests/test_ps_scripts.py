@@ -101,6 +101,7 @@ class RepositoryScriptTests(unittest.TestCase):
         src = "\n".join(p.read_text(encoding="utf-8") for folder in ("core", "domain", "infrastructure", "utils")
                         for p in (ROOT / folder).glob("*.py") if p.name != "ps_scripts.py")
         used = set(re.findall(r"""render\(\s*["']([a-z_/0-9]+)["']""", src))
+        used |= set(re.findall(r"""["']((?:host|guest|probes)/[a-z_0-9]+)["']""", src))   # e.g. a name kept in a lookup table
         used |= set(re.findall(r"""#include\s+(\S+)""", "\n".join(ps.path_of(s).read_text(encoding="utf-8") for s in SCRIPTS)))
         self.assertEqual(sorted(used - set(SCRIPTS)), [], "render()/#include refers to a script that does not exist")
         self.assertEqual(sorted(set(SCRIPTS) - used), [], "script is never used by any module (delete it or wire it in)")

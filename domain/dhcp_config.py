@@ -3,6 +3,7 @@ import ipaddress
 from core.hyperv_manager import exec_in_vm
 from config_loader import get_dhcp_config, get_dc_name
 from utils.logger import get_logger
+from utils.ps_scripts import render
 
 log       = get_logger("dhcp_config")
 DC_VM     = get_dc_name()
@@ -47,6 +48,9 @@ Add-DhcpServerInDC -ErrorAction SilentlyContinue
     r=_run_on_dc("$fqdn=[System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName; "
                  "if(Get-DhcpServerInDC | Where-Object{$_.DnsName -eq $fqdn}){'True'}else{'False'}")
     if not r or r.strip().splitlines()[-1].lower()!="true": raise RuntimeError("DHCP server was not authorized in Active Directory.")
+    # After every later reboot the DHCP service must start AFTER Active Directory, or it gives up
+    # ("Unreachable domain" -> "stopped servicing") and the lab hands out no addresses.
+    _run_on_dc(render("guest/dhcp_depends_on_ad"))
     scope_id=scope_id_for(cfg)
     if not is_dhcp_configured(scope_name):
         _run_on_dc(f'Add-DhcpServerv4Scope -Name "{scope_name}" -StartRange {cfg.get("start_ip","192.168.4.100")} -EndRange {cfg.get("end_ip","192.168.4.200")} -SubnetMask {cfg.get("subnet_mask","255.255.255.0")} -State Active')

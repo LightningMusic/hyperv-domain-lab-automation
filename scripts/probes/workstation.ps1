@@ -11,8 +11,10 @@ $i = Get-NetIPConfiguration -InterfaceAlias Lab -ErrorAction SilentlyContinue
 "gateway=" + $i.IPv4DefaultGateway.NextHop
 "dns=" + ($i.DNSServer.ServerAddresses -join ',')
 "dhcp=" + (Get-NetIPInterface -InterfaceAlias Lab -AddressFamily IPv4 -ErrorAction SilentlyContinue).Dhcp
-$t = Test-NetConnection 1.1.1.1 -Port 443 -TraceRoute -Hops 3 -WarningAction SilentlyContinue
+# -Port and -TraceRoute are different parameter sets of Test-NetConnection, so they are two calls.
+$t = Test-NetConnection 1.1.1.1 -Port 443 -WarningAction SilentlyContinue
 "tcp443=" + $t.TcpTestSucceeded
-"first_hop=" + ($t.TraceRoute | Select-Object -First 1)
+$r = Test-NetConnection 1.1.1.1 -TraceRoute -Hops 3 -WarningAction SilentlyContinue
+"first_hop=" + ($r.TraceRoute | Select-Object -First 1)
 "resolves=" + [bool](Resolve-DnsName microsoft.com -Type A -ErrorAction SilentlyContinue)
 "gpo_applied=" + [bool]((gpresult /r /scope computer | Out-String) -match __GPO_RE__)
