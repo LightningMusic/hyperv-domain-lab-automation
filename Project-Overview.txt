@@ -68,7 +68,8 @@ Everything above comes from ACME_Automation_Steps.json; changing the config chan
 8. Group Policy   - creates and links the baseline GPO.
 9. Security       - the hardening GPOs and the audit policy. Skipped while "security_baseline" is off,
    baseline         which is how it ships until a live build has proven it.
-10. Final checks  - forces a policy update and checks every VM's Windows license.
+10. Final checks  - forces a policy update, asks every VM to activate its evaluation Windows online (a
+                    fresh Windows 11 evaluation reads as expired until it has), and checks the licenses.
 
 Guests are managed over PowerShell Direct (VMBus), so the lab needs no guest networking to be
 controlled. Reboots are driven from the host, which waits for the guest's boot time to change.
@@ -82,9 +83,11 @@ The PowerShell lives in scripts/ as real .ps1 files.
 python main.py validate          is the config file consistent? (no host needed)
 python main.py preflight         is this host ready?
 python main.py profiles          how much RAM each profile needs, and which fit right now
-python main.py build             about 25-30 minutes, mostly the OS installs
+python main.py build             about 50 minutes (measured: 51), mostly the three OS installs
                                  (add --profile small on a PC with 10-16 GB free instead of 18)
 python main.py verify            does the running lab match the config? (exit code 1 if not)
+python main.py activate          activate the evaluation Windows online (the build already does; use it
+                                 if verify says a license is not in good standing)
 python main.py snapshot baseline a known-good checkpoint of all three VMs
 python main.py stop              end of the session (graceful shutdown, reverse order)
 python main.py start             next session (router, then DC, then workstation; waits for each
@@ -105,7 +108,8 @@ Authentication required, the built-in firewall rules opened, the service running
 confirmed) and `verify` checks the same. The router is never a target: it is the lab's only door to the
 outside, and `validate` refuses it. The lab switch is private, so connect from one lab machine to another
 (mstsc /v:AcmePDC01); only administrators may sign in until someone joins "Remote Desktop Users", which
-makes a good first exercise. Status: unit-tested; not yet run on real VMs.
+makes a good first exercise. Status: proven live on 2026-12-24 (both machines allow RDP with NLA, the
+firewall open and 3389 listening; `verify` checks it). Nobody has yet connected over RDP by hand.
 
 ## The security baseline
 
@@ -170,10 +174,10 @@ python main.py golden status
 
 Proven live (2026-12-24): the Server Core and Server Desktop images build in about 7 minutes each, and a
 throwaway VM made from either comes up (own name, own administrator password, licensed) in 80-94 seconds,
-against 8+ minutes for an install. The Windows 11 image could not be built: the supplied ISO installs with
-its evaluation already expired, and the build refuses to capture such an image, which is the point of
-building it first. Not yet run: a full lab `build` on top of golden images (it needs the existing lab
-destroyed), so `golden_images.enabled` ships as false.
+against 8+ minutes for an install. The Windows 11 image cannot be built yet: its offline work VM cannot
+activate, and a fresh Windows 11 evaluation reads as expired (status 5) until it has (see the lessons
+below), so the build refuses to capture it. Not yet run: a full lab `build` on top of golden images, so
+`golden_images.enabled` ships as false.
 
 ## Lessons from running it (all fixed; each has a test)
 
@@ -191,11 +195,18 @@ destroyed), so `golden_images.enabled` ships as false.
   missed it (the VM sat on "The boot loader failed" for 20 minutes); a run of Space presses then cancelled
   the Boot Manager menu's auto-select. Enter is pressed instead, and the tool checks that Setup is writing
   to the disk and power-cycles the OS-less VM to try again.
-* An evaluation Windows that has not reached the internet is in a ~10-day "out-of-box grace" period
-  (license status 2), which is fine; the expired state is 5. Telling them apart is what lets an offline
-  image build accept a good Server image and refuse a time-expired Windows 11 one.
-* A newer build number is not proof of a valid evaluation: the supplied Windows 11 ISO (build 26300.9457)
-  installs with its license already expired (status 5, grace 0, at first boot).
+* An evaluation Server that has not reached the internet is in a ~10-day "out-of-box grace" period
+  (license status 2), which is fine. A fresh Windows 11 evaluation has NO grace: it reads as status 5
+  ("grace time expired", 0xC004F009, no end date) until it has activated online, exactly like an expired
+  one. We first concluded the newest ISO Microsoft publishes (Windows 11 Enterprise 26H2, build
+  26300.9457) was expired; that was an offline work VM that cannot activate. In the real lab, one
+  `slmgr /ato` printed "Product activated successfully" and the status became 1 with 90 days. The build
+  now activates every VM at its end, `python main.py activate` does it for a built lab, and `verify`
+  says to run it. (The offline golden-image check still cannot tell the two apart, so the Windows 11
+  golden image is on hold.)
+* A multi-disk VM crashed the first live `destroy`: Windows PowerShell 5.1 writes an array held in a
+  calculated property as {"value": [...], "Count": n}. It is unwrapped at the source now, and `destroy`
+  is safe to run again after a partial failure (it also removes the files of a lab VM that is already gone).
 
 ---
 
@@ -218,16 +229,19 @@ destroyed), so `golden_images.enabled` ships as false.
 
 Proven on real VMs: unattended installs, router NAT, AD, DNS, DHCP, OUs and users, shares, domain
 join, the baseline GPO, a lab client reaching the internet through the router, and (2026-12-24)
-`verify`, `start`, `stop`, `snapshot`, `restore`, `snapshot-delete` and the clean restart.
+`verify`, `start`, `stop`, `snapshot`, `restore`, `snapshot-delete`, the clean restart, and a complete
+fresh `build` from nothing (51 minutes, standard profile, per-build generated passwords, Remote Desktop
+on the DC and workstation, the latest Windows 11 evaluation ISO) followed by `verify` (61 checks; the
+only failure was the license, fixed by `activate`).
 
-Written and unit-tested, not yet run live: generated passwords in a fresh build (the pre-existing lab
-predates them), a full rebuild with the fixes above, the resource profiles (`--profile small`,
-`resize`), Remote Desktop (`remote_desktop` in the config) and the security baseline (`baseline`,
-`baseline apply`, the build phase and its `verify` checks). The first live build of each may find a
-setting that needs adjusting. The security baseline ships OFF until that build has passed `verify`.
+Written and unit-tested, not yet run live: the resource profiles (`--profile small`, `resize`), the
+`activate` step inside the build (the command's one-VM effect was proven by hand; the build step and the
+`activate` command are new), and the security baseline (`baseline`, `baseline apply`, its build phase and
+its `verify` checks), which ships OFF until a build with it on has passed `verify`.
 
-Known issue: an old Windows 11 evaluation ISO can come up already expired, and Windows then powers
-the VM off about every hour. The build checks each VM's license and says so; use a current ISO.
+Known issue: a Windows 11 evaluation reads as expired until it has activated online (the build now
+activates it), and a really expired one (an old ISO, or past its 90 days) makes Windows power the VM off
+about every hour. The Windows 11 golden image cannot be built yet because its work VM is offline.
 
 ---
 

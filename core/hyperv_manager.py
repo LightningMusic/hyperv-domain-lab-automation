@@ -785,7 +785,9 @@ def parse_license(output: str) -> dict:
     2 = out-of-box grace: a fresh evaluation that has not reached the internet to activate yet (about
     10 days to do so); fine, and normal for an offline VM, so `in_grace` is True while time remains.
     Anything else (5 = notification mode) means Windows will nag and, for evaluations, shut itself
-    down about hourly: that is an expired image."""
+    down about hourly.  That is a really expired evaluation, OR a Windows 11 evaluation that has not
+    activated yet (it has no out-of-box grace, so it reads as 5 with no end date until `slmgr /ato`
+    succeeds online; see infrastructure/activation.py)."""
     line = (output or "").strip().splitlines()[-1] if (output or "").strip() else ""
     status, _, rest = line.partition("|")
     grace, _, name = rest.partition("|")
@@ -812,8 +814,10 @@ def license_problems(vm_names=None) -> list:
             continue
         if not (s["ok"] or s.get("in_grace")):          # out-of-box grace = not activated yet, not expired
             problems.append(f"{vm}: Windows license is NOT in good standing (status {s['status']}, {s['name']}). "
-                            f"An expired evaluation shuts the VM down about every hour. "
-                            f"Use a current evaluation ISO for this OS (see install_media/README.md).")
+                            f"A fresh Windows 11 evaluation reads like this until it has activated online: run "
+                            f"'python main.py activate' with the lab running. If that does not fix it the evaluation really has "
+                            f"expired (the VM then shuts down about every hour) and you need a newer evaluation ISO "
+                            f"(see install_media/README.md).")
     return problems
 
 def verify_environment_post():

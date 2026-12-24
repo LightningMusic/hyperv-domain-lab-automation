@@ -17,15 +17,17 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | AD forest, DNS (forwarders, reverse zone), DHCP (authorized scope, reservation) | Proven |
 | OUs, users, shares on a data volume, domain join, baseline GPO | Proven |
 | `preflight`, `destroy`, `doctor`, ownership/containment checks | Proven; covered by offline tests |
-| `verify` (compares the Hyper-V side and the running lab with the config) | Proven live (2026-12-24): 53 of 57 checks passed; the failure was the workstation's expired Windows 11 evaluation, the rest were memory-cap warnings on VMs built before the cap |
+| `verify` (compares the Hyper-V side and the running lab with the config) | Proven live (2026-12-24), on a fresh rebuild: 61 checks, everything passed except the workstation's Windows license, which only needed `activate` (see below) |
+| Full `build` from scratch, standard profile, with generated per-build passwords, the Remote Desktop phase and the latest Windows 11 evaluation ISO | **Proven live (2026-12-24)**: 51 minutes, all phases passed |
+| `activate` (activates the lab's evaluation Windows online) | Proven live (2026-12-24): the workstation went from license status 5 to 1 (90 days). The build now runs it at its end |
 | `start`, `stop`, `snapshot`, `snapshots`, `restore`, `snapshot-delete` | Proven live (2026-12-24), including `restore` of a running VM and a check that a file and an AD OU created after the snapshot were gone afterwards |
-| Golden images (`golden build/verify/status/delete`) | Server Core and Server Desktop images built and verified live; the Windows 11 image could **not** be built: the supplied Windows 11 ISO installs already expired (see below). Not yet used by a full lab `build` |
+| Golden images (`golden build/verify/status/delete`) | Server Core and Server Desktop images built and verified live. The Windows 11 image **cannot be built yet**: its offline work VM cannot activate, so a valid fresh evaluation reads as expired there (see [install_media/README.md](install_media/README.md)). Not yet used by a full lab `build` |
 | `validate` (config file checks) | Done; the shipped config validates clean and every rule has a test |
-| Per-build generated passwords (nothing secret in the config or git) | Written and unit-tested; **not yet run in a fresh live build** (the pre-existing lab predates them) |
+| Per-build generated passwords (nothing secret in the config or git) | **Proven live (2026-12-24)**: a fresh build generated them, every phase signed in with them, and `verify` passed |
 | Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
 | Resource profiles (`profiles`, `resize`, `--profile small`: the lab in about 10 GB of free RAM instead of 18) | Written and unit-tested; **not yet run on real VMs** |
 | Security baseline (hardening GPOs: SMB signing, NTLMv2, firewall, LDAP signing, logging; advanced audit policy; `baseline`, `baseline apply`, checked by `verify`) | Written and unit-tested; **ships OFF, pending a live test.** Plan: turn it on by default once a build with it on passes `verify` |
-| Remote Desktop on the domain controller and workstation (`remote_desktop` in the config) | Written and unit-tested; **not yet run on real VMs** |
+| Remote Desktop on the domain controller and workstation (`remote_desktop` in the config) | **Proven live (2026-12-24)**: both machines allow it with NLA, the firewall open and port 3389 listening, and `verify` checks it |
 
 "Proven" means it ran end to end on a Hyper-V host and the result was inspected by hand.
 
@@ -57,9 +59,12 @@ and GPO settings all come from [`ACME_Automation_Steps.json`](ACME_Automation_St
 * Evaluation ISOs from the [Microsoft Evaluation Center](https://www.microsoft.com/evalcenter/),
   saved in `install_media/` (they are gitignored; see [install_media/README.md](install_media/README.md))
 
-> **Evaluation ISOs expire.** An old Windows 11 evaluation image comes up already expired and Windows
-> then powers the VM off about hourly. The final validation checks each VM's license and says so; use a
-> current ISO.
+> **Evaluation Windows has to activate online.** A fresh Windows 11 evaluation reads as *expired* (license
+> status 5) until it has activated, which it does through the router's NAT; the build does it at its end and
+> `python main.py activate` does it for a lab that is already built. Checked live with the newest ISO
+> Microsoft publishes (Enterprise 26H2, build 26300.9457). A *really* expired evaluation (an old ISO, or
+> past its 90 days) makes Windows shut the VM down about hourly; the final validation and `verify` check each
+> VM's license. Details: [install_media/README.md](install_media/README.md).
 
 ## Quick start
 
@@ -70,7 +75,7 @@ python -m venv .venv ; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
 python main.py preflight          # read-only audit of the host; changes nothing
-python main.py build              # stand the lab up (about 25-30 minutes, mostly OS installs)
+python main.py build              # stand the lab up (about 50 minutes measured, mostly the three OS installs)
 python main.py credentials        # show the passwords generated for this build
 python main.py verify             # check the running lab against the config
 python main.py destroy --dry-run  # preview teardown
@@ -89,6 +94,7 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
 | `verify` | Read-only. On the Hyper-V side: hardware matches the config, **every NIC is on the private lab switch (only the router also has the uplink)**, no install media left mounted, memory capped. Inside the running VMs: services, AD, DNS, DHCP, shares, GPO, domain join, internet through the router, license. Exits 1 on any failure. Never starts a VM |
 | `credentials` | Prints the generated lab passwords (the only command that ever shows them) |
+| `activate` | Asks each **running** lab VM to activate its evaluation Windows online (`slmgr /ato`; never re-arms or changes a key). A fresh Windows 11 evaluation reads as expired until it has; the build runs this at its end |
 | `baseline [apply]` | `baseline` lists what the security baseline sets and why (read-only, no host needed); `baseline apply` puts it on a lab that is built and running. The baseline ships **off** until a live build has proven it: with `security_baseline.enabled` true the build applies it and `verify` checks it |
 | `profiles` | Read-only. What each resource profile needs (`standard`, `small`...), which of them fit the free RAM right now, and whether the lab that is built has the size the active profile asks for |
 | `resize [--profile NAME]` | Gives a **stopped** lab the memory sizes of a profile: memory only, nothing is rebuilt or deleted (`--dry-run` previews) |
@@ -120,7 +126,7 @@ three VMs to be restorable.
 ### A class session
 
 ```powershell
-python main.py build                  # once, before term (about 25-30 minutes)
+python main.py build                  # once, before term (about 50 minutes)
 python main.py snapshot baseline      # known-good starting point
 python main.py stop                   # end of the first session
 
@@ -176,7 +182,8 @@ on any Windows language), makes sure the service runs, and checks that something
 * **Only administrators may sign in** at first. Putting a user such as `SecTest` into the local *Remote
   Desktop Users* group is a good first class exercise.
 * NLA is set by this phase itself, so it does not depend on the security baseline (which also requires it).
-  `"enable": false` turns the phase off. Written and unit-tested; **not yet run on real VMs**.
+  `"enable": false` turns the phase off. Proven live on 2026-12-24 (both machines listening on 3389;
+  nobody has yet signed in over RDP between the VMs as a hands-on test).
 
 ### The security baseline (hardening as Group Policy)
 
@@ -254,9 +261,11 @@ python main.py destroy ; python main.py build     # a fresh lab for the next cla
 ```
 
 Measured on a real host: a Server image installs and captures in 7 minutes, and a VM made from it is up
-with its own name and password in 80-94 seconds. The `client` (Windows 11) image is built first by a full
-`build`, so an evaluation ISO that installs already expired is caught in the first minutes, before any lab
-VM exists. A full lab build on top of the images has not been run yet; `enabled` ships as `false`.
+with its own name and password in 80-94 seconds. The `client` (Windows 11) image is built first, but it
+**cannot be built yet**: the offline work VM cannot activate, and a fresh Windows 11 evaluation reads as
+expired until it does (see [install_media/README.md](install_media/README.md)), so enabling golden images
+today would stop at that image. A full lab build on top of the images has not been run yet; `enabled`
+ships as `false`.
 An interrupted image build resumes when you run the same command again (the work VM's throwaway password
 is kept in `.secrets/` until the image is captured).
 

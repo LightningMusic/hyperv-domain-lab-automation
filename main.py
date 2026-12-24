@@ -8,6 +8,8 @@ Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--
   preflight   read-only audit of the host; changes nothing
   profiles    what each resource profile (standard, small ...) needs, and which fit the free RAM now
   resize      give an existing, STOPPED lab the memory sizes of a profile (memory only; nothing is rebuilt)
+  activate    ask each RUNNING lab VM to activate its evaluation Windows online (a fresh Windows 11
+              evaluation reads as expired until it has; the build does this at its end)
   baseline [apply]
               list what the security baseline (hardening GPOs + audit policy) sets and why;
               `baseline apply` puts it on a lab that is built and running
@@ -118,6 +120,12 @@ def cmd_baseline(opts):
         print("\n🛡  Apply the security baseline\n")
         return security_baseline.apply_to_lab()
     raise lifecycle.LifecycleError(f"unknown baseline action '{action}'\n" + BASELINE_USAGE)
+
+
+def cmd_activate(opts):
+    print("\n🔑 Activate the lab's Windows (evaluation licenses)\n")
+    from infrastructure import activation
+    return activation.apply_to_lab()
 
 
 def cmd_verify(opts):
@@ -264,6 +272,7 @@ DISPATCH = {
     "profiles":  cmd_profiles,
     "resize":    cmd_resize,
     "baseline":  cmd_baseline,
+    "activate":  cmd_activate,
     "build":     cmd_build,
     "verify":    cmd_verify,
     "credentials": cmd_credentials,

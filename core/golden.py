@@ -123,7 +123,8 @@ def keys_for(names=None) -> list[str]:
 
 def build_order(keys) -> list[str]:
     """The order to build images in: Windows 11 first.  It is the longest and the one most likely to be
-    unusable (an evaluation ISO that installs already expired), so a bad ISO is found in minutes."""
+    unusable (an evaluation ISO that really is expired), so a bad ISO is found in minutes.  (Caveat found live:
+    a fresh Windows 11 evaluation also looks expired offline until it activates, so see usable_license.)"""
     return sorted(keys, key=lambda k: (k != "client", KEYS.index(k)))
 
 
@@ -342,7 +343,9 @@ def _license_after_boot(name: str, tries: int = 6, delay: int = 20, sleep=None) 
 
 def usable_license(lic: dict) -> bool:
     """Activated (status 1) or in the out-of-box grace period (status 2, time left).  An image work VM is
-    OFFLINE, so a fresh evaluation is always in grace; only an expired one (status 5 ...) is a defect."""
+    OFFLINE, so a fresh Server evaluation is always in grace.  Status 5 is refused, but note that a fresh
+    Windows 11 evaluation also reads as 5 until it activates online (found live; it has no grace), which an
+    offline work VM can never do, so the Windows 11 image cannot be validated this way (see GoldenError below)."""
     return bool(lic.get("ok") or lic.get("in_grace"))
 
 
@@ -485,8 +488,10 @@ def build_image(key: str, force: bool = False, dry_run: bool = False, ram_headro
                 lic = _license_after_boot(work)
                 if not usable_license(lic):
                     raise GoldenError(f"Windows in the new image is not in good standing (license status {lic['status']}, "
-                                      f"{lic['name']}): the install ISO is expired. Download a current evaluation ISO "
-                                      "(see install_media/README.md) and build again.")
+                                      f"{lic['name']}). Either the install ISO really is expired, or this is a Windows 11 evaluation "
+                                      "that has not activated yet: that looks exactly the same, and this build VM is offline by design "
+                                      "so it cannot activate to find out (a normal lab build can: 'python main.py activate'). "
+                                      "See install_media/README.md.")
                 print(f"  Installed: {os_info}; capturing it (Sysprep)...")
                 _write_work_state(key, {"password": password, "stage": "sysprep", "os_info": os_info})
                 _sysprep(work)

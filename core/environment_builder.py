@@ -30,6 +30,7 @@ from domain.user_manager      import create_users_and_groups
 from domain.dns_records       import configure_dns_records
 from domain.dhcp_reservations import configure_dhcp_reservations
 from infrastructure.gpo_manager  import configure_gpo
+from infrastructure import activation
 from infrastructure.remote_desktop import configure_remote_desktop
 from infrastructure.security_baseline import configure_security_baseline
 from infrastructure.domain_join  import join_workstations_to_domain
@@ -130,6 +131,9 @@ def validate_environment_post():
     verify_environment_post()
     # The baseline GPO is created AFTER the domain join, so pull it down now.
     exec_in_vm(WORKSTATION_VM, "gpupdate /force | Out-Null")
+    # Every VM can reach the internet through the router by now.  A fresh Windows 11 evaluation reads as
+    # EXPIRED until it has activated, so do it before the license check below (best effort; never raises).
+    activation.activate_all()
     warnings = []
     if not gpo_applied(WORKSTATION_VM):
         warnings.append("The ACME Baseline Policy GPO is not applied on the workstation yet.")

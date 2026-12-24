@@ -551,7 +551,8 @@ def _license_results(vm_names) -> list:
             continue
         out.append(_check("licenses", f"{vm} Windows license", s["ok"],
                           f"{s['name']}, {days} day(s) left" if days else s["name"],
-                          f"NOT in good standing (status {s['status']}); an expired evaluation shuts the VM down hourly"))
+                          f"NOT in good standing (status {s['status']}). A fresh Windows 11 evaluation reads like this until it has "
+                          f"activated online: run 'python main.py activate'. A really expired evaluation shuts the VM down hourly"))
     return out
 
 

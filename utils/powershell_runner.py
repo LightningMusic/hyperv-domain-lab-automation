@@ -156,6 +156,21 @@ def ps_array(values) -> str:
     return "@(" + ",".join(ps_quote(v) for v in values) + ")"
 
 
+def _unwrap_arrays(data):
+    """
+    Windows PowerShell 5.1 writes an array held in a calculated property (Select-Object @{N=..;E={@(...)}})
+    as {"value": [...], "Count": n} instead of [...].  Found live: `destroy` crashed on a VM with three disks.
+    Turn that shape back into the plain list, at any depth.
+    """
+    if isinstance(data, dict):
+        if set(data) == {"value", "Count"} and isinstance(data["value"], list):
+            return [_unwrap_arrays(v) for v in data["value"]]
+        return {k: _unwrap_arrays(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_unwrap_arrays(v) for v in data]
+    return data
+
+
 def run_ps_json(command, timeout=None):
     """
     Run a PowerShell snippet whose last pipeline emits objects, and return them
@@ -168,7 +183,7 @@ def run_ps_json(command, timeout=None):
     )
     if not out:
         return None
-    data = json.loads(out)
+    data = _unwrap_arrays(json.loads(out))
     return data[0] if isinstance(data, list) and len(data) == 1 else data
 
 

@@ -22,13 +22,14 @@ from utils.ps_scripts import render
 log = get_logger("teardown")
 
 
-def build_plan(facts: dict | None = None) -> dict:
+def build_plan(facts: dict | None = None, folder_exists=None) -> dict:
     """What a teardown would do, as data.  Read-only."""
     facts = facts if facts is not None else host_facts()
+    folder_exists = folder_exists or (lambda p: Path(p).is_dir())
     present = {v["Name"]: v for v in facts["vms"]}
     switches = {s["Name"]: s for s in facts["switches"]}
 
-    plan = {"vms": [], "switches": [], "skipped": [], "ghosts": []}
+    plan = {"vms": [], "switches": [], "skipped": [], "ghosts": [], "leftovers": []}
     for name in ownership.allowed_vm_names():          # the lab's VMs, and any leftover golden-image work VM
         if name in present:
             if present[name].get("Owned"):
@@ -37,6 +38,10 @@ def build_plan(facts: dict | None = None) -> dict:
                 plan["skipped"].append(f"VM {name}: exists but is not owned by this lab - left alone")
         elif any(r["Name"] == name for r in facts["registered"]):
             plan["ghosts"].append(name)
+        elif folder_exists(Path(get_lab_root()) / name):
+            # A lab VM that is already gone (an earlier teardown stopped half way) but whose folder is not.
+            # Only for an allowlisted name with NO VM or VM record of that name, so nobody else's disk is ever in here.
+            plan["leftovers"].append(name)
 
     sw = get_internal_switch()
     if sw in switches:
@@ -53,6 +58,8 @@ def print_plan(plan: dict) -> None:
         print(f"    - remove VM        {v}")
     for s in plan["switches"]:
         print(f"    - remove switch    {s}")
+    for name in plan.get("leftovers", []):
+        print(f"    - delete leftover  {Path(get_lab_root()) / name}  (this lab VM no longer exists; only its files remain)")
     print(f"    - delete folder    {get_lab_root()}  (VM disks, only inside the project)")
     print(f"    - delete generated {get_unattend_dir()}  (answer files)")
     print("    - clear            state/manifest.json, the build checkpoint and the generated lab passwords")
@@ -61,7 +68,7 @@ def print_plan(plan: dict) -> None:
         print(f"    ! {line}")
     for g in plan["ghosts"]:
         print(f"    ! {g}: broken VM record - run 'python main.py doctor' to clear it")
-    if not (plan["vms"] or plan["switches"]):
+    if not (plan["vms"] or plan["switches"] or plan.get("leftovers")):
         print("    (no lab VMs or switches present)")
     print()
 
@@ -108,6 +115,16 @@ def _remove_switch(name: str) -> None:
     log.info(f"[TEARDOWN] Removed switch {name}")
 
 
+def _remove_leftover(name: str) -> None:
+    """Delete the files of a lab VM that is already gone.  Exact allowlisted name, inside the lab folder, nothing else."""
+    ownership.assert_vm_allowed(name)
+    folder = Path(get_lab_root()) / name
+    ownership.assert_inside_project(folder)
+    if folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
+        log.info(f"[TEARDOWN] Deleted leftover files of {name}")
+
+
 def _clean_generated(skipped_any: bool) -> None:
     unattend = Path(get_unattend_dir())
     for name in ownership.allowed_vm_names():
@@ -133,7 +150,8 @@ def teardown(dry_run: bool = False, assume_yes: bool = False, input_fn=input) ->
     if dry_run:
         print("  Dry run: nothing was changed.\n")
         return plan
-    if not (plan["vms"] or plan["switches"]):
+    leftovers = plan.get("leftovers", [])
+    if not (plan["vms"] or plan["switches"] or leftovers):
         _clean_generated(skipped_any=bool(plan["skipped"]))
         return plan
     if not assume_yes:
@@ -145,6 +163,8 @@ def teardown(dry_run: bool = False, assume_yes: bool = False, input_fn=input) ->
         _remove_vm(name)
     for name in plan["switches"]:
         _remove_switch(name)
+    for name in leftovers:
+        _remove_leftover(name)
     _clean_generated(skipped_any=bool(plan["skipped"]))
     print("  Lab removed.\n")
     return plan
