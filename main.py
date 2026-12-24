@@ -44,6 +44,22 @@ from prompt_toolkit import prompt
 # Resolve project root so all relative paths work regardless of CWD
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
+def _never_crash_on_output():
+    """
+    The commands print a few decorative symbols.  When output is redirected (`main.py verify > report.txt`,
+    a pipe, CI) Windows hands Python a legacy code page such as cp1252 that cannot encode them, and the
+    command died with UnicodeEncodeError before doing anything.  A character that cannot be encoded now
+    becomes '?'; a terminal that can show it still does.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass                                  # not a stream that can be reconfigured (replaced by a test harness)
+
+
+_never_crash_on_output()
+
 from utils.powershell_runner import run_ps, require_admin
 from utils.checkpoint        import reset_state
 from core.environment_builder import build_lab, reset_build

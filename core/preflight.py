@@ -36,6 +36,14 @@ class Check:
     detail: str = ""
 
 
+def _shown_path(path) -> str:
+    """`path` relative to the project for display.  (os.path.relpath raises when they are on different drives.)"""
+    try:
+        return os.path.relpath(path, PROJECT_ROOT)
+    except ValueError:
+        return str(path)
+
+
 def _as_list(v) -> list:
     if v is None:
         return []
@@ -67,7 +75,7 @@ def check_media() -> list[Check]:
     out = []
     for label, iso in (("Server ISO", get_server_iso()), ("Windows 11 ISO", get_win11_iso())):
         if os.path.isfile(iso):
-            out.append(Check(label, "PASS", os.path.relpath(iso, PROJECT_ROOT)))
+            out.append(Check(label, "PASS", _shown_path(iso)))
         else:
             out.append(Check(label, "FAIL", f"missing: {iso} (see install_media/README.md)"))
     return out
@@ -219,7 +227,7 @@ def check_credentials(facts, vm_names: list[str]) -> Check:
                      "literal password(s) in the config (" + ", ".join(explicit) + "); they are public if the "
                      'config is committed. Use "@generate" for per-build passwords.')
     if have:
-        return Check("Lab credentials", "PASS", f"generated, stored in {os.path.relpath(credentials.store_path(), PROJECT_ROOT)}")
+        return Check("Lab credentials", "PASS", f"generated, stored in {_shown_path(credentials.store_path())}")
     return Check("Lab credentials", "PASS", "will be generated at build (never stored in the config or git)")
 
 
