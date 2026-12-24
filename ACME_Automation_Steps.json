@@ -22,6 +22,19 @@
     "ram_headroom_gb":  8
   },
 
+  "resource_profile": "standard",
+  "resource_profiles": {
+    "_note": "How much RAM the lab takes. 'standard' is the VMs exactly as listed in virtual_machines. Any other profile replaces ram_gb per ROLE and may set its own ram_headroom_gb (RAM the host keeps for itself). See what each needs with: python main.py profiles. Use one for a run with --profile NAME, or set resource_profile above. Floors (Windows 11 needs 4 GB, a Server with a desktop 2 GB) are enforced by: python main.py validate.",
+    "standard": {
+      "description": "The VMs exactly as listed below. Comfortable."
+    },
+    "small": {
+      "description": "For a PC or laptop with about 10-16 GB free. Slower (the domain controller has 2 GB), but the whole lab runs.",
+      "ram_gb": { "router": 1, "domain_controller": 2, "workstation": 4, "storage": 2 },
+      "ram_headroom_gb": 3
+    }
+  },
+
   "environment": {
     "domain_name":        "ad.acme.edu",
     "netbios_name":       "ACME",

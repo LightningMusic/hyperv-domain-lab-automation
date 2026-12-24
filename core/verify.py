@@ -373,15 +373,17 @@ def eval_host(text: str, exp: Expectations) -> list:
             continue                                     # run_verify already reports a VM that does not exist
         state, gen, cpus, dyn, startup, maximum = (row + [""] * 6)[:6]
         mb = want["ram_gb"] * 1024
+        only_memory = gen == "2" and str(cpus) == str(want["cpu"])
+        fix = " (stop the lab and run 'python main.py resize' to apply the active resource profile)" if only_memory else ""
         out.append(_check(g, f"{name} hardware matches the config",
-                          gen == "2" and str(cpus) == str(want["cpu"]) and str(startup) == str(mb),
+                          only_memory and str(startup) == str(mb),
                           f"generation 2, {cpus} vCPU, {mb} MB",
-                          f"generation={gen} vCPU={cpus} startup={startup} MB; config says generation 2, {want['cpu']} vCPU, {mb} MB"))
+                          f"generation={gen} vCPU={cpus} startup={startup} MB; config says generation 2, {want['cpu']} vCPU, {mb} MB{fix}"))
         out.append(_advise(g, f"{name} memory is capped at the configured size",
                            _truthy(dyn) and str(maximum) == str(mb),
                            f"Dynamic Memory, at most {mb} MB",
                            f"maximum is {maximum} MB (the VM can grow past {mb} MB; a VM built before the cap existed - "
-                           f"fix with Set-VMMemory -MaximumBytes while it is off, or rebuild)"))
+                           f"stop the lab and run 'python main.py resize' to cap it, or rebuild)"))
         want_uplink = role == "router"
         bad, lab_nics, uplink_nics = [], 0, 0
         for nic_name, sw_name, sw_id, sw_type, connected in nics.get(name, []):

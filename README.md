@@ -50,7 +50,8 @@ and GPO settings all come from [`ACME_Automation_Steps.json`](ACME_Automation_St
 * Python 3.10+ (developed and tested on 3.12)
 * About 18 GB of free RAM (the lab's VMs use 10 GB, plus 8 GB headroom for the host) and 80 GB of free
   disk (the full lab measured 38 GB on disk). Both thresholds are in the config under `preflight`, and
-  `preflight` tells you exactly what is short
+  `preflight` tells you exactly what is short. **Less RAM than that?** The `small` profile needs about
+  10 GB free: see [A smaller lab](#a-smaller-lab-resource-profiles)
 * Evaluation ISOs from the [Microsoft Evaluation Center](https://www.microsoft.com/evalcenter/),
   saved in `install_media/` (they are gitignored; see [install_media/README.md](install_media/README.md))
 
@@ -86,7 +87,9 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
 | `verify` | Read-only. On the Hyper-V side: hardware matches the config, **every NIC is on the private lab switch (only the router also has the uplink)**, no install media left mounted, memory capped. Inside the running VMs: services, AD, DNS, DHCP, shares, GPO, domain join, internet through the router, license. Exits 1 on any failure. Never starts a VM |
 | `credentials` | Prints the generated lab passwords (the only command that ever shows them) |
-| `start [--no-wait]` | Starts the lab in dependency order (router, domain controller, workstation) and waits for each guest to answer; refuses if free RAM is short |
+| `profiles` | Read-only. What each resource profile needs (`standard`, `small`...), which of them fit the free RAM right now, and whether the lab that is built has the size the active profile asks for |
+| `resize [--profile NAME]` | Gives a **stopped** lab the memory sizes of a profile: memory only, nothing is rebuilt or deleted (`--dry-run` previews) |
+| `start [--no-wait]` | Starts the lab in dependency order (router, domain controller, workstation) and waits for each guest's role to be up; refuses if free RAM is short (and says which profile would fit) |
 | `stop [--force]` | Stops it in the reverse order with a graceful guest shutdown (`--force` powers off) |
 | `snapshot NAME` | A checkpoint of every lab VM taken together (all running or all off), tagged as this lab's |
 | `snapshots` | Lists the snapshot sets and whether each is complete |
@@ -103,8 +106,9 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 | `rebuild` | `destroy`, then `build` |
 
 Run `python main.py` with no command for an interactive prompt (every flag works there too).
-`--ram-headroom-gb N` overrides the preflight RAM headroom for one run, and `--dry-run` previews `destroy`,
-`start`, `stop`, `snapshot`, `restore` and `snapshot-delete`.
+`--ram-headroom-gb N` overrides the RAM kept free for the host for one run, `--profile NAME` picks a
+resource profile for one run, and `--dry-run` previews `destroy`, `start`, `stop`, `snapshot`, `restore`,
+`snapshot-delete` and `resize`.
 
 Snapshot rules: only checkpoints named `hvlab:<lab>:NAME` are ever listed, restored or deleted (a
 checkpoint you made by hand in Hyper-V Manager is invisible to the tool), and a set must exist on all
@@ -121,6 +125,37 @@ python main.py start                  # each class
 python main.py restore baseline       # when students have broken it
 python main.py destroy                # end of term
 ```
+
+### A smaller lab (resource profiles)
+
+The standard lab needs about 18 GB of *free* RAM. A laptop in a classroom, or a PC with a browser and an
+editor open, often has 7-16 GB. A **resource profile** is a named set of VM memory sizes (per role) and a
+host reserve, defined in the config:
+
+```powershell
+python main.py profiles                  # what each profile needs, and which fit the free RAM right now
+python main.py build --profile small     # a new lab at that size (router 1 GB, DC 2 GB, workstation 4 GB)
+python main.py stop ; python main.py resize --profile small    # shrink a lab that is already built
+python main.py start --profile small     # or set "resource_profile": "small" in the config for good
+```
+
+| Profile | VMs | Host reserve | Needs free |
+|---|---|---|---|
+| `standard` | router 2 GB + domain controller 4 GB + workstation 4 GB = 10 GB | 8 GB | 18 GB |
+| `small` | router 1 GB + domain controller 2 GB + workstation 4 GB = 7 GB | 3 GB | 10 GB |
+
+* The floors are the operating systems' own and cannot be configured away: Windows 11 needs 4 GB, a
+  Server with a desktop 2 GB. `validate` refuses a profile below them. That is why the workstation is the
+  same 4 GB in both profiles; the savings come from the servers.
+* `resize` changes **memory only**, only on VMs this lab owns, and only while they are off (Hyper-V refuses
+  otherwise). It never touches disks. Any VM that cannot be changed stops the whole thing before anything
+  is changed. Snapshots remember the memory size they were taken at, so take a new `baseline` after resizing.
+* `start`, `preflight` and `verify` use a VM's *actual* configured memory, so a lab built as `standard`
+  but run with `--profile small` is reported honestly, with the command that fixes it.
+* A smaller lab is slower: a 2 GB domain controller is fine for a class exercise, not for a crowd.
+  Not yet run on real VMs: the 2 GB domain controller is exactly the documented minimum for a Server with a
+  desktop (the router's 1 GB is above Server Core's), so expect it to be tight with many users. Everything
+  that decides what fits, and what `resize` would do, is unit-tested.
 
 ### Golden images (rebuild in minutes, not an hour)
 

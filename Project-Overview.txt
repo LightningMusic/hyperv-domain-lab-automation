@@ -73,7 +73,9 @@ The PowerShell lives in scripts/ as real .ps1 files.
 ```
 python main.py validate          is the config file consistent? (no host needed)
 python main.py preflight         is this host ready?
+python main.py profiles          how much RAM each profile needs, and which fit right now
 python main.py build             about 25-30 minutes, mostly the OS installs
+                                 (add --profile small on a PC with 10-16 GB free instead of 18)
 python main.py verify            does the running lab match the config? (exit code 1 if not)
 python main.py snapshot baseline a known-good checkpoint of all three VMs
 python main.py stop              end of the session (graceful shutdown, reverse order)
@@ -86,6 +88,24 @@ python main.py destroy           end of term: removes only what this tool create
 `start`, `stop`, `snapshot`, `snapshots`, `restore`, `snapshot-delete` and `verify` have been run
 against a real lab (2026-12-24), and that run fixed several things that no offline test could see
 (see "Lessons from running it" below).
+
+## Resource profiles: the same lab in less RAM
+
+The standard lab needs about 18 GB of free RAM (10 GB of VMs plus 8 GB kept for the host). A profile
+in the config is a named set of VM sizes per role and a host reserve; `small` is router 1 GB, domain
+controller 2 GB, workstation 4 GB with a 3 GB reserve, so it needs about 10 GB free.
+
+```
+python main.py profiles                   what each needs, which fit the free RAM right now
+python main.py build --profile small      a new lab at that size
+python main.py stop
+python main.py resize --profile small     an existing lab: memory only, VMs must be off, nothing rebuilt
+```
+
+The floors are the operating systems' own (Windows 11: 4 GB; Server with a desktop: 2 GB) and the config
+check refuses a profile below them. `start`, `preflight` and `verify` count a VM's real configured memory,
+so a mismatch between a built lab and the active profile is reported with the command that fixes it.
+Status: unit-tested; not yet run on real VMs.
 
 ## Golden images: rebuild in minutes
 
@@ -154,7 +174,8 @@ join, the baseline GPO, a lab client reaching the internet through the router, a
 `verify`, `start`, `stop`, `snapshot`, `restore`, `snapshot-delete` and the clean restart.
 
 Written and unit-tested, not yet run live: generated passwords in a fresh build (the pre-existing lab
-predates them), and a full rebuild with the fixes above.
+predates them), a full rebuild with the fixes above, and the resource profiles (`--profile small`,
+`resize`).
 
 Known issue: an old Windows 11 evaluation ISO can come up already expired, and Windows then powers
 the VM off about every hour. The build checks each VM's license and says so; use a current ISO.
@@ -173,8 +194,8 @@ yet:
 * Backup and recovery: Windows Server Backup jobs, file-level restore, restore to another volume,
   and a disaster-recovery exercise.
 * Security baseline: CIS / Microsoft baseline GPOs, audit policy, SMB hardening, AD hygiene.
-* Smaller labs: lower RAM use (a "small" profile), and several independent labs per host so every
-  student can have their own. (Golden images, the other half of "faster, smaller", are built; see above.)
+* Several independent labs per host, so every student can have their own. (Golden images and the
+  "small" resource profile, the other halves of "faster, smaller", are built; see above.)
 
 ---
 

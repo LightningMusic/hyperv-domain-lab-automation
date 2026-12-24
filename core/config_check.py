@@ -18,6 +18,12 @@ from dataclasses import dataclass
 REQUIRED_ROLES = ("router", "domain_controller", "workstation")
 KNOWN_ROLES = REQUIRED_ROLES + ("storage",)
 
+# The least RAM each kind of VM can be installed and run with (GB).  A resource profile may shrink the
+# lab, but not below these: Windows 11 Setup refuses 3 GB, and Server with a desktop wants 2 GB.
+MIN_RAM_GB = {"router": 1, "domain_controller": 2, "workstation": 4, "storage": 2}
+MIN_RAM_WHY = {"router": "Windows Server Core", "domain_controller": "Windows Server with Desktop Experience",
+               "workstation": "Windows 11", "storage": "Windows Server with Desktop Experience"}
+
 _HOSTNAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,13}[A-Za-z0-9])?$")          # NetBIOS: <= 15, no leading/trailing '-'
 _DNS_NAME = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$")
 _SAM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$")                               # sAMAccountName: <= 20, no \ / [ ] : ; | = , + * ? < > "
@@ -131,6 +137,8 @@ def validate(cfg: dict) -> list[Issue]:
             v = vm.get(field, low)
             if not isinstance(v, int) or isinstance(v, bool) or v < low:
                 err(where, f"{field} must be a whole number of at least {low}")
+        if role in ("domain_controller", "router", "storage") and _whole(vm.get("ram_gb"), 99) < MIN_RAM_GB[role]:
+            err(where, f"{MIN_RAM_WHY[role]} needs at least {MIN_RAM_GB[role]} GB RAM")
         for j, extra in enumerate(vm.get("additional_disks_gb", []) or []):
             if not isinstance(extra, int) or isinstance(extra, bool) or extra < 1:
                 err(where, f"additional_disks_gb[{j}] must be a whole number of GB")
@@ -252,6 +260,41 @@ def validate(cfg: dict) -> list[Issue]:
     target = join.get("target_ou")
     if target and str(target).lower() not in seen_ous:
         err("domain_join.target_ou", f"'{target}' is not in organizational_units")
+
+    # ── Resource profiles ────────────────────────────────────────────────────
+    profiles = cfg.get("resource_profiles") or {}
+    active = cfg.get("resource_profile") or "standard"
+    if not isinstance(profiles, dict):
+        err("resource_profiles", "must be an object: a profile name for each set of memory sizes")
+        profiles = {}
+    names = ["standard"] + [n for n in profiles if n != "standard" and not str(n).startswith("_")]
+    if active not in names:
+        err("resource_profile", f"'{active}' is not a profile (choose from: {', '.join(names)})")
+    for pname in names:
+        prof = profiles.get(pname) or {}
+        where = f"resource_profiles.{pname}"
+        if not isinstance(prof, dict):
+            err(where, "must be an object with ram_gb and ram_headroom_gb")
+            continue
+        sizes = prof.get("ram_gb") or {}
+        if not isinstance(sizes, dict):
+            err(f"{where}.ram_gb", "must map a role to a number of GB, e.g. {\"domain_controller\": 2}")
+            sizes = {}
+        for role, gb in sizes.items():
+            if role not in KNOWN_ROLES:
+                err(f"{where}.ram_gb", f"'{role}' is not a role (choose from {', '.join(KNOWN_ROLES)})")
+            elif not isinstance(gb, int) or isinstance(gb, bool):
+                err(f"{where}.ram_gb.{role}", f"'{gb}' must be a whole number of GB")
+            elif gb < MIN_RAM_GB[role]:
+                err(f"{where}.ram_gb.{role}", f"{gb} GB is below the {MIN_RAM_GB[role]} GB that {MIN_RAM_WHY[role]} needs")
+            elif role not in by_role:
+                warn(f"{where}.ram_gb.{role}", f"no VM has the role '{role}', so this size is never used")
+        reserve = prof.get("ram_headroom_gb")
+        if reserve is not None:
+            if not isinstance(reserve, int) or isinstance(reserve, bool) or reserve < 0:
+                err(f"{where}.ram_headroom_gb", "must be a whole number of GB (0 or more)")
+            elif reserve < 2:
+                warn(f"{where}.ram_headroom_gb", f"{reserve} GB left for the host is very little; the host itself will start paging")
 
     # ── Golden images ────────────────────────────────────────────────────────
     gi = cfg.get("golden_images") or {}

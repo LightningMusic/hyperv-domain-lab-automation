@@ -211,14 +211,77 @@ def get_preflight_config():
     cfg = load_config().get("preflight", {})
     return {
         "min_free_gb":     int(cfg.get("min_free_gb", 80)),
-        "ram_headroom_gb": int(cfg.get("ram_headroom_gb", 8)),
+        "ram_headroom_gb": get_ram_headroom_gb(),
     }
+
+
+# ------------------------------------------------------ RESOURCE PROFILES ---
+# The same lab at different memory sizes (see core/profiles.py).  "standard" is the VMs exactly as
+# listed in virtual_machines; any other profile replaces ram_gb per ROLE and may change the RAM the
+# host keeps for itself.  The profile is chosen by "resource_profile" in the config, or for one run
+# by `--profile NAME`.  get_vms() returns the VMs AS THE ACTIVE PROFILE SIZES THEM, so preflight,
+# start, verify and the golden images all follow it without knowing profiles exist.
+
+STANDARD_PROFILE = "standard"
+_profile_override = None
+
+
+def set_profile_override(name) -> None:
+    """Use profile `name` for this process (main.py --profile); None goes back to the config's choice."""
+    global _profile_override
+    if name is not None:
+        get_resource_profile(name)               # ConfigError for a name that does not exist
+    _profile_override = name
+
+
+def get_resource_profile_name() -> str:
+    return _profile_override or str(load_config().get("resource_profile") or STANDARD_PROFILE)
+
+
+def get_resource_profiles() -> dict:
+    """{name: {'description': str, 'ram_gb': {role: GB}, 'ram_headroom_gb': int or None}}; 'standard' always exists."""
+    out = {STANDARD_PROFILE: {"description": "", "ram_gb": {}, "ram_headroom_gb": None}}
+    for name, raw in (load_config().get("resource_profiles") or {}).items():
+        if str(name).startswith("_") or not isinstance(raw, dict):
+            continue
+        out[str(name)] = {"description": str(raw.get("description", "")),
+                          "ram_gb": dict(raw.get("ram_gb") or {}),
+                          "ram_headroom_gb": raw.get("ram_headroom_gb")}
+    return out
+
+
+def get_resource_profile(name: str | None = None) -> dict:
+    name = name or get_resource_profile_name()
+    profiles = get_resource_profiles()
+    if name not in profiles:
+        raise ConfigError(f"unknown resource profile '{name}' (choose from: {', '.join(profiles)})")
+    return profiles[name]
+
+
+def apply_profile(vms: list, profile: dict) -> list:
+    """The VMs as `profile` sizes them: ram_gb replaced per role.  Pure; `vms` itself is never changed."""
+    sizes = profile.get("ram_gb") or {}
+    if not sizes:
+        return vms
+    return [{**vm, "ram_gb": sizes[vm.get("role")]} if vm.get("role") in sizes else vm for vm in vms]
+
+
+def get_ram_headroom_gb(profile_name: str | None = None) -> int:
+    """RAM the host keeps for itself: the profile's own figure, else preflight.ram_headroom_gb."""
+    own = get_resource_profile(profile_name)["ram_headroom_gb"]
+    return int(own if own is not None else load_config().get("preflight", {}).get("ram_headroom_gb", 8))
 
 
 # -------------------------------------------------------- VIRTUAL MACHINES --
 
-def get_vms():
+def get_base_vms():
+    """The VMs exactly as the config lists them (no profile applied)."""
     return load_config().get("virtual_machines", [])
+
+
+def get_vms():
+    """The lab's VMs as the ACTIVE resource profile sizes them."""
+    return apply_profile(get_base_vms(), get_resource_profile())
 
 
 def get_vm_by_role(role):

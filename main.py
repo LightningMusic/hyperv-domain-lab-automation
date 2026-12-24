@@ -1,10 +1,13 @@
 """
 main.py - ACME Hyper-V Lab Automation
 
-Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--no-wait] [--only router] [--ram-headroom-gb N]
+Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--no-wait] [--only router]
+                      [--ram-headroom-gb N] [--profile NAME]
 
   validate    check the config file for mistakes (addresses, OU order, names); reads no host
   preflight   read-only audit of the host; changes nothing
+  profiles    what each resource profile (standard, small ...) needs, and which fit the free RAM now
+  resize      give an existing, STOPPED lab the memory sizes of a profile (memory only; nothing is rebuilt)
   build       stand the lab up (runs preflight first); --only router builds just
               the switch + router VM + NAT as a smoke test
   status      show this lab's VMs (only objects this tool owns)
@@ -68,6 +71,18 @@ def cmd_validate(opts):
     from core import config_check
     import config_loader
     return 0 if config_check.print_report(config_check.validate(config_loader.load_config())) else 1
+
+
+def cmd_profiles(opts):
+    print("\n🧮 Resource profiles (read-only)")
+    from core import profiles
+    return profiles.show_profiles()
+
+
+def cmd_resize(opts):
+    print("\n↕  Resize lab memory\n")
+    from core import profiles
+    return profiles.resize_lab(dry_run=opts.dry_run)
 
 
 def cmd_verify(opts):
@@ -211,6 +226,8 @@ def cmd_reset(opts):
 DISPATCH = {
     "validate":  cmd_validate,
     "preflight": cmd_preflight,
+    "profiles":  cmd_profiles,
+    "resize":    cmd_resize,
     "build":     cmd_build,
     "verify":    cmd_verify,
     "credentials": cmd_credentials,
@@ -242,7 +259,9 @@ def build_parser():
     parser.add_argument("--only", choices=["router"],
                         help="build/preflight only part of the lab (router = switch + router VM + NAT smoke test)")
     parser.add_argument("--ram-headroom-gb", type=int, default=None, metavar="N",
-                        help="override preflight.ram_headroom_gb for this run")
+                        help="override the RAM kept free for the host (preflight.ram_headroom_gb, or the profile's) for this run")
+    parser.add_argument("--profile", default=None, metavar="NAME",
+                        help="resource profile for this run (see 'profiles'); default: resource_profile in the config")
     return parser
 
 
@@ -264,6 +283,8 @@ def explain_failure(error: BaseException, command: str, limit: int = 12) -> str:
 def run_command(opts) -> int:
     """Run one command; return its exit code.  Expected failures print a short explanation."""
     try:
+        import config_loader
+        config_loader.set_profile_override(getattr(opts, "profile", None))        # unknown name -> ConfigError, explained below
         return DISPATCH[opts.command](opts) or 0
     except lifecycle.LifecycleError as e:
         print(f"\n  ! {e}\n")
@@ -307,7 +328,7 @@ def main():
                 continue
             if not opts.command:
                 continue
-            DISPATCH[opts.command](opts)
+            run_command(opts)
 
         except KeyboardInterrupt:
             print("\nExiting.")

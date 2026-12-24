@@ -2,8 +2,11 @@
 # Runs on: the Hyper-V host (read-only)
 # Placeholders: OWNED, SWITCH_OWNED
 
+# StartupGB / MaxGB = the memory the VM is configured with (what `start` will take from the host, and the cap it may grow to).
 $vms = @(Get-VM -ErrorAction SilentlyContinue | ForEach-Object {
-    [pscustomobject]@{ Name = $_.Name; State = "$($_.State)"; Owned = __OWNED__ } })
+    [pscustomobject]@{ Name = $_.Name; State = "$($_.State)"; Owned = __OWNED__
+                       StartupGB = [math]::Round($_.MemoryStartup / 1GB, 2); MaxGB = [math]::Round($_.MemoryMaximum / 1GB, 2)
+                       DynamicMemory = [bool]$_.DynamicMemoryEnabled } })
 $registered = @(Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ComputerSystem `
     -Filter "Caption='Virtual Machine'" -ErrorAction SilentlyContinue | ForEach-Object {
     [pscustomobject]@{ Name = $_.ElementName; Health = [int]$_.HealthState } })

@@ -84,23 +84,45 @@ def check_disk(min_free_gb: int) -> Check:
 
 
 def check_ram(facts, vm_names: list[str], headroom_gb: int) -> Check:
-    # A VM that is already running holds its memory, so it is no longer part of "free" RAM
-    # and must not be counted again (this is what makes a resumed build pass).
+    """
+    Is there room to start the named VMs?  A VM that is already running holds its memory, so it is no
+    longer part of "free" RAM and is not counted again (this is what makes a resumed build pass).  A VM
+    that exists is counted at the memory it is actually configured with, which differs from the config
+    after a profile change until `resize` has been run; one that does not exist yet, at the config's size.
+    """
+    from core import profiles
     running = {v["Name"] for v in facts.get("vms", []) if v.get("State") == "Running"}
-    need = sum(int(v.get("ram_gb", 2)) for v in get_vms() if v["name"] in vm_names and v["name"] not in running)
-    return check_ram_need(facts, need, headroom_gb)
+    need = sum(profiles.configured_gb(facts, v) for v in get_vms() if v["name"] in vm_names and v["name"] not in running)
+    result = check_ram_need(facts, need, headroom_gb)
+    if result.status == "FAIL":
+        hint = profiles.ram_hint(facts, vm_names)
+        if hint:
+            result = Check(result.name, result.status, f"{result.detail}. {hint}")
+    return result
 
 
-def check_ram_need(facts, need_gb: int, headroom_gb: int, what: str = "lab") -> Check:
+def check_ram_need(facts, need_gb: float, headroom_gb: int, what: str = "lab") -> Check:
     """Is `need_gb` of RAM available while leaving `headroom_gb` for the host?"""
     free = float(facts.get("freeMemGB") or 0)
     if free - need_gb < headroom_gb:
-        return Check("Free RAM", "FAIL", f"{free:.1f} GB free; {what} needs {need_gb} GB + {headroom_gb} GB headroom")
-    return Check("Free RAM", "PASS", f"{free:.1f} GB free; still to start: {need_gb} GB")
+        return Check("Free RAM", "FAIL", f"{free:.1f} GB free; {what} needs {need_gb:g} GB + {headroom_gb} GB headroom")
+    return Check("Free RAM", "PASS", f"{free:.1f} GB free; still to start: {need_gb:g} GB")
+
+
+def check_vm_sizes(facts, vm_names: list[str]) -> list[Check]:
+    """VMs that already exist but are not sized the way the active resource profile asks (fix: `resize`).  A warning, never a failure."""
+    from core import profiles
+    rows = [r for r in profiles.lab_rows() if r["name"] in vm_names]
+    diffs = profiles.size_differences(facts, rows)
+    if not diffs:
+        return []
+    return [Check("VM memory matches the resource profile", "WARN",
+                  "; ".join(diffs) + ". Stop the lab and run 'python main.py resize' to apply the profile.")]
 
 
 def check_vm_specs() -> list[Check]:
     """Catch configs that cannot install (before spending an hour finding out)."""
+    from core.config_check import MIN_RAM_GB, MIN_RAM_WHY
     out = []
     for v in get_vms():
         role, name = v.get("role"), v["name"]
@@ -111,8 +133,13 @@ def check_vm_specs() -> list[Check]:
             if int(v.get("disk_gb", 0)) < 64: bad.append("needs >= 64 GB disk")
             out.append(Check(f"{name} meets Windows 11 minimums", "FAIL" if bad else "PASS", "; ".join(bad)))
         elif role in ("router", "domain_controller", "storage"):
+            bad = []
             if int(v.get("disk_gb", 0)) < 32:
-                out.append(Check(f"{name} meets Server 2022 minimums", "FAIL", "needs >= 32 GB disk"))
+                bad.append("needs >= 32 GB disk")
+            if int(v.get("ram_gb", 0)) < MIN_RAM_GB[role]:
+                bad.append(f"needs >= {MIN_RAM_GB[role]} GB RAM ({MIN_RAM_WHY[role]})")
+            if bad:
+                out.append(Check(f"{name} meets Server 2022 minimums", "FAIL", "; ".join(bad)))
     return out
 
 
@@ -273,6 +300,7 @@ def run_checks(facts: dict | None = None, vm_names: list[str] | None = None,
     checks += [check_disk(cfg["min_free_gb"]), check_ram(facts, vm_names, headroom)]
     checks += [check_credentials(facts, vm_names), check_secrets_ignored()]
     checks += check_vm_specs()
+    checks += check_vm_sizes(facts, vm_names)
     checks += check_golden(vm_names)
     checks += check_vm_collisions(facts, vm_names)
     checks += check_switches(facts)
