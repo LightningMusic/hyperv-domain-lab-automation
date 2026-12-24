@@ -239,6 +239,18 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn("not answering", detail)
         self.assertGreaterEqual(elapsed, 300)
 
+    def test_a_dc_whose_directory_is_not_answering_yet_is_waited_for_not_poked(self):
+        # live: ADWS reported Running a while before it listened ('Server instance not found on the given port')
+        states = iter([(False, "services are running but Active Directory is not answering queries yet"),
+                       (True, "all services running, directory answering, DHCP serving")])
+        result, repairs, _ = self.wait(DC, lambda n: next(states))
+        self.assertTrue(result[0])
+        self.assertEqual(repairs, [])
+
+    def test_the_dc_probe_asks_the_directory_not_just_the_service_manager(self):
+        text = lc.render("probes/ready_dc")
+        self.assertIn("Get-ADDomain", text)
+
     def test_a_dc_still_starting_is_waited_for_not_poked(self):
         states = iter([(False, "not running yet: DHCPServer"), (False, "not running yet: DNS"), (True, "all services running, DHCP serving")])
         result, repairs, _ = self.wait(DC, lambda n: next(states))
@@ -303,6 +315,56 @@ class ReadinessTests(unittest.TestCase):
         with m.patch.object(lc, "exec_in_vm") as run:
             lc._repair(ROUTER)
         run.assert_not_called()
+
+
+class CleanRestartTests(unittest.TestCase):
+    """reboot_vm restarts a guest the way a person would, never like a power cycle."""
+
+    def restart(self, **kw):
+        import core.hyperv_manager as hv
+        commands = []
+        boot_times = iter(["2026-12-24T07:00:00", "2026-12-24T07:05:00"])      # before, then after the restart
+        with m.patch.object(hv, "_vm_record", return_value={"Name": DC, "State": "Running", "Owned": True}), \
+             m.patch.object(hv, "_guest_boot_time", side_effect=lambda n: next(boot_times)), \
+             m.patch.object(hv, "run_ps", side_effect=lambda c, **k: commands.append(c)), \
+             m.patch.object(hv.time, "sleep"):
+            hv.reboot_vm(DC, **kw)
+        return commands
+
+    def test_the_restart_is_a_clean_guest_reboot_not_a_reset(self):
+        # Restart-VM without -Type RESETS the VM (the guest logs Kernel-Power 41, 'rebooted without
+        # cleanly shutting down'), and a registry change made seconds earlier can be lost.  Seen live.
+        (cmd,) = self.restart()
+        self.assertIn("Restart-VM", cmd)
+        self.assertIn("-Type Reboot", cmd)
+        self.assertNotIn("Reset", cmd)
+        self.assertNotIn("TurnOff", cmd)
+
+    def test_it_waits_for_the_boot_time_to_change(self):
+        self.assertEqual(len(self.restart()), 1)
+
+    def test_a_vm_that_is_not_ours_is_never_restarted(self):
+        import core.hyperv_manager as hv
+        with m.patch.object(hv, "_vm_record", return_value={"Name": DC, "State": "Running", "Owned": False}), \
+             m.patch.object(hv, "run_ps") as run:
+            with self.assertRaises(ownership.OwnershipError):
+                hv.reboot_vm(DC)
+        run.assert_not_called()
+
+
+class DhcpStartsAfterAdTests(unittest.TestCase):
+    def test_the_build_step_sets_a_dependency_on_ad_and_a_delayed_start_and_keeps_the_existing_dependencies(self):
+        text = lc.render("guest/dhcp_start_after_ad")
+        self.assertIn("NTDS", text)
+        self.assertIn("depend=", text)
+        self.assertIn("delayed-auto", text)
+        self.assertIn("$deps + 'NTDS'", text, "must ADD to the existing dependencies, not replace them")
+        self.assertIn("-notcontains 'NTDS'", text, "idempotent: a second run changes nothing")
+
+    def test_the_build_runs_it_after_authorizing_the_server(self):
+        src = (cl.PROJECT_ROOT / "domain" / "dhcp_config.py").read_text(encoding="utf-8")
+        self.assertIn('render("guest/dhcp_start_after_ad")', src)
+        self.assertLess(src.index("Add-DhcpServerInDC"), src.index("dhcp_start_after_ad"))
 
 
 class StopTests(HostCase):

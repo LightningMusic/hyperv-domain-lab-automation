@@ -637,7 +637,7 @@ def _guest_boot_time(vm_name: str):
 
 def reboot_vm(vm_name: str, timeout_minutes: int = 15, poll: int = 10):
     """
-    Gracefully restart one of OUR VMs and wait until the guest has genuinely
+    Cleanly restart one of OUR VMs and wait until the guest has genuinely
     come back (its boot time changed and PowerShell Direct answers again).
     Role installs (Routing, AD DS ...) finish their servicing during this reboot.
     """
@@ -647,7 +647,12 @@ def reboot_vm(vm_name: str, timeout_minutes: int = 15, poll: int = 10):
         raise ownership.OwnershipError(f"VM '{vm_name}' is not owned by this lab; refusing to restart it.")
     before = _guest_boot_time(vm_name)
     log.info(f"[REBOOT] Restarting {vm_name} (boot time before: {before})")
-    run_ps(f'Restart-VM -Name "{vm_name}" -Force', timeout=300)
+    # -Type Reboot is a clean, guest-initiated restart (pending servicing finishes, the registry and
+    # the AD database are flushed).  Without it Restart-VM RESETS the VM like a power cycle; the guest
+    # logs "rebooted without cleanly shutting down" (Kernel-Power 41), and a change made seconds
+    # earlier can be lost.  There is deliberately no fallback to a reset: a guest that will not
+    # restart cleanly is for a person to look at (the wait below times out).
+    run_ps(f'Restart-VM -Name "{vm_name}" -Type Reboot -Force', timeout=300)
 
     deadline = time.time() + timeout_minutes * 60
     while time.time() < deadline:
