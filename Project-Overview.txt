@@ -47,17 +47,20 @@ Everything above comes from ACME_Automation_Steps.json; changing the config chan
 
 `python main.py build` runs these phases, and every one of them can safely be run again:
 
-1. Validation     - read-only checks: Hyper-V up, ISOs present, disk and RAM, VM specs meet the OS
-                    minimums, no name or subnet collisions, credentials state.
+1. Validation     - the config file is consistent (`validate`), then read-only host checks: Hyper-V up,
+                    ISOs present, disk and RAM, VM specs meet the OS minimums, no name or subnet
+                    collisions, credentials state.
 2. Credentials    - generates this build's passwords into .secrets/ (never the config, never git).
-3. VM deployment  - creates the private switch and the three VMs, installs Windows unattended
-                    (answer-file ISO, boot-from-DVD key sent through Hyper-V), ejects the media and
-                    deletes the answer files when each install finishes.
-4. Infrastructure - router NAT, DC address, AD promotion, DNS, DHCP, OUs and users, the data volume
-                    and shares.
-5. Domain join    - the workstation takes a DHCP lease, joins, restarts, and is moved to its OU.
-6. Group Policy   - creates and links the baseline GPO.
-7. Final checks   - forces a policy update and checks every VM's Windows license.
+3. Golden images  - only if enabled: builds any missing golden image (see below).
+4. VM deployment  - creates the private switch and the three VMs (memory capped at the configured
+                    size), installs Windows unattended (answer-file ISO, boot-from-DVD key sent through
+                    Hyper-V) or boots them from the golden images, ejects the media and deletes the
+                    answer files when each VM is up.
+5. Infrastructure - router NAT, DC address, AD promotion, DNS, DHCP (set to start after AD DS), OUs and
+                    users, the data volume and shares.
+6. Domain join    - the workstation takes a DHCP lease, joins, restarts, and is moved to its OU.
+7. Group Policy   - creates and links the baseline GPO.
+8. Final checks   - forces a policy update and checks every VM's Windows license.
 
 Guests are managed over PowerShell Direct (VMBus), so the lab needs no guest networking to be
 controlled. Reboots are driven from the host, which waits for the guest's boot time to change.
@@ -68,18 +71,48 @@ The PowerShell lives in scripts/ as real .ps1 files.
 # Running it as a class lab
 
 ```
+python main.py validate          is the config file consistent? (no host needed)
 python main.py preflight         is this host ready?
 python main.py build             about 25-30 minutes, mostly the OS installs
 python main.py verify            does the running lab match the config? (exit code 1 if not)
 python main.py snapshot baseline a known-good checkpoint of all three VMs
 python main.py stop              end of the session (graceful shutdown, reverse order)
-python main.py start             next session (router, then DC, then workstation)
+python main.py start             next session (router, then DC, then workstation; waits for each
+                                 VM's role to be up, repairing a DHCP server that gave up)
 python main.py restore baseline  after students have broken it: back to the baseline
 python main.py destroy           end of term: removes only what this tool created
 ```
 
-`start`, `stop`, `snapshot`, `restore` and `verify` are written and unit-tested but have not yet
-been run against a live lab; the build itself has.
+`start`, `stop`, `snapshot`, `snapshots`, `restore`, `snapshot-delete` and `verify` have been run
+against a real lab (2026-12-24), and that run fixed several things that no offline test could see
+(see "Lessons from running it" below).
+
+## Golden images: rebuild in minutes
+
+Installing Windows is most of a build. With `"golden_images": {"enabled": true}` the three Windows
+flavours (Server Core for the router, Server with Desktop Experience for the DC, Windows 11 for the
+workstation) are each installed ONCE in an offline work VM, generalized with Sysprep, and kept
+read-only in golden/. Every lab VM is then a differencing disk on the matching image: it first-boots
+in a few minutes with its own name and password and stores only what it changes.
+
+```
+python main.py golden build      once (about an hour for all three)
+python main.py golden verify     boot a throwaway VM from each image and check it
+python main.py golden status
+```
+
+## Lessons from running it (all fixed; each has a test)
+
+* `Restart-VM -Force` resets a VM like a power cycle (the guest logs "rebooted without cleanly shutting
+  down"). The build used it after role installs and the DC promotion. It is now `-Type Reboot`.
+* A DC's DHCP server can start before Active Directory, fail its authorization check and stop serving
+  while still showing "Running". Every restart left the workstation with no address. The DHCP service now
+  starts after AD DS, `start` waits for a real lease and repairs a stopped DHCP server, and `verify`
+  checks that DHCP is actually serving.
+* "The guest answers PowerShell" is not "the lab is up": ADWS reports Running before it listens.
+  Readiness now asks the directory.
+* New-VM leaves a VM's Dynamic Memory maximum at 1 TB. It is now capped at the configured size, and
+  `verify` checks the isolation claims (NICs, uplink, media, memory) on the Hyper-V side as well.
 
 ---
 
@@ -101,9 +134,11 @@ been run against a live lab; the build itself has.
 # Where it stands
 
 Proven on real VMs: unattended installs, router NAT, AD, DNS, DHCP, OUs and users, shares, domain
-join, the baseline GPO, and a lab client reaching the internet through the router.
+join, the baseline GPO, a lab client reaching the internet through the router, and (2026-12-24)
+`verify`, `start`, `stop`, `snapshot`, `restore`, `snapshot-delete` and the clean restart.
 
-Written and unit-tested, not yet run live: `verify`, generated passwords, start/stop and snapshots.
+Written and unit-tested, not yet run live: generated passwords in a fresh build (the pre-existing lab
+predates them), and a full rebuild with the fixes above.
 
 Known issue: an old Windows 11 evaluation ISO can come up already expired, and Windows then powers
 the VM off about every hour. The build checks each VM's license and says so; use a current ISO.
@@ -122,8 +157,8 @@ yet:
 * Backup and recovery: Windows Server Backup jobs, file-level restore, restore to another volume,
   and a disaster-recovery exercise.
 * Security baseline: CIS / Microsoft baseline GPOs, audit policy, SMB hardening, AD hygiene.
-* Faster, smaller labs: golden images with differencing disks (a build in minutes, a fraction of the
-  disk), lower RAM use, and several independent labs per host so every student can have their own.
+* Smaller labs: lower RAM use (a "small" profile), and several independent labs per host so every
+  student can have their own. (Golden images, the other half of "faster, smaller", are built.)
 
 ---
 

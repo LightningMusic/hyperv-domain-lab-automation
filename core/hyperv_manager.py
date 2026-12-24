@@ -451,7 +451,9 @@ def create_vm_from(vm: dict, parent_vhd: str | None = None, golden_key: str | No
                 disk=disk_setup.strip(), ram=f"{ram}MB", cpu=cpu,
                 switch_arg=f'-SwitchName "{sw}"' if sw else "",
                 notes=ownership.note("vm"), uplink_nic=uplink_nic, tpm=vtpm, media=media.strip())
-    run_ps(ps, timeout=300)
+    # Generous: Hyper-V's management service was seen stalling for ~3 minutes on a busy host, and a
+    # timeout here would leave a half-built VM that has no ownership tag yet.
+    run_ps(ps, timeout=900)
     info = {"path": vm_path, "vhd": vhd_path, "role": role}
     if golden_key:
         info["golden"] = golden_key
@@ -478,8 +480,10 @@ def _send_boot_keypress(vm_name: str, seconds: int = 20):
     """
     Gen2 Windows media boots through 'Press any key to boot from CD or DVD'.
     On an unattended VM nobody is there to press it, so the VM would fall
-    through to the empty disk and never install.  Send Space through the
-    Hyper-V keyboard for a few seconds right after power-on.
+    through to the empty disk and never install.  Send Enter through the
+    Hyper-V keyboard for a few seconds right after power-on.  Enter, not Space: some media then show
+    a "Windows Boot Manager" menu whose auto-select timer a Space press CANCELS (seen live: the VM
+    waited at "Windows Setup [EMS Enabled]" for Enter indefinitely), while Enter selects the entry.
     """
     run_ps(render("host/boot_keypress", vm_name=vm_name, seconds=seconds), timeout=seconds + 60)
 
@@ -505,7 +509,49 @@ def start_vm(name: str, first_boot: bool = False):
     log.info(f"Starting: {name}")
     run_ps(f'Start-VM -Name "{name}"', timeout=120)
     if first_boot and install_media_mounted and not from_golden:
-        _send_boot_keypress(name)
+        _boot_installer(name)
+
+
+def _system_disk_bytes(name: str) -> int:
+    """Size on disk of the VM's first virtual disk file (a dynamic disk grows as Setup writes to it)."""
+    out = run_ps(f'$d = Get-VMHardDiskDrive -VMName "{name}" | Select-Object -First 1; (Get-Item -LiteralPath $d.Path).Length',
+                 return_output=True, quiet=True, timeout=60)
+    return int((out or "0").strip().splitlines()[-1])
+
+
+def _boot_installer(name: str, attempts: int = 3, key_seconds: int = 45, wait_seconds: int = 420, poll: int = 15,
+                    grow_bytes: int = 100 * 1024 * 1024, disk_bytes=None, press=None, restart=None,
+                    sleep=None, now=None) -> None:
+    """
+    Get Windows Setup running: answer "press any key to boot from DVD", then CHECK that it worked.
+
+    The prompt only waits a few seconds.  On a loaded host (Hyper-V's management service can stall for
+    minutes) the key presses can land before the firmware shows it or after it has gone; the VM then
+    falls through to Hyper-V's "The boot loader failed" screen and sits idle forever.  Setup is
+    running once the system disk has grown, so: press, watch the disk, and if nothing is written for
+    `wait_seconds` power-cycle the VM (it has no operating system yet, so nothing can be lost) and try
+    again, up to `attempts` times.
+    """
+    disk_bytes = disk_bytes or _system_disk_bytes
+    press = press or (lambda n: _send_boot_keypress(n, seconds=key_seconds))
+    restart = restart or (lambda n: run_ps(f'Stop-VM -Name "{n}" -TurnOff -Force; Start-VM -Name "{n}"', timeout=180))
+    sleep, now = sleep or time.sleep, now or time.time
+    ownership.assert_vm_allowed(name)
+    for attempt in range(1, attempts + 1):
+        base = disk_bytes(name)
+        press(name)
+        deadline = now() + wait_seconds
+        while now() < deadline:
+            if disk_bytes(name) - base >= grow_bytes:
+                log.info(f"[BOOT] {name}: Windows Setup is running (attempt {attempt})")
+                return
+            sleep(poll)
+        if attempt < attempts:
+            log.warning(f"[BOOT] {name}: Setup has not started writing to the disk (the 'press any key' prompt was probably "
+                        f"missed); power-cycling the VM and trying again ({attempt}/{attempts})")
+            restart(name)
+    raise RuntimeError(f"{name}: Windows Setup did not start after {attempts} attempts. Open the VM's console in Hyper-V "
+                       "Manager: 'The boot loader failed' means the install ISO did not boot (is the file intact?).")
 
 
 def finalize_install(vm_name: str):
@@ -534,8 +580,23 @@ def remove_install_secrets(vm_name: str):
 
 
 def start_all_vms(first_boot: bool = True, names=None):
-    for vm in (names or CORE_VMS):
-        start_vm(vm, first_boot=first_boot)
+    """Start the VMs together: each one may wait minutes for its installer to begin (see _boot_installer)."""
+    vms, errors, lock = list(names or CORE_VMS), {}, threading.Lock()
+
+    def go(vm):
+        try:
+            start_vm(vm, first_boot=first_boot)
+        except Exception as e:
+            with lock:
+                errors[vm] = e
+
+    threads = [threading.Thread(target=go, args=(v,), daemon=True) for v in vms]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise RuntimeError("could not start: " + "; ".join(f"{v}: {e}" for v, e in errors.items()))
 
 
 # ── PowerShell Direct ─────────────────────────────────────────────────────────

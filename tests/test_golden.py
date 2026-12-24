@@ -345,7 +345,7 @@ class StartGoldenChildTests(unittest.TestCase):
         with m.patch.object(hv, "_vm_record", return_value={"Name": "x", "State": "Off", "Owned": True}), \
              m.patch.object(hv, "run_ps", return_value="1"), \
              m.patch.object(hv.ownership, "entries", return_value=entries), \
-             m.patch.object(hv, "_send_boot_keypress", side_effect=presses.append):
+             m.patch.object(hv, "_boot_installer", side_effect=presses.append):
             hv.start_vm(cl.get_router_name(), first_boot=True)
         return presses
 

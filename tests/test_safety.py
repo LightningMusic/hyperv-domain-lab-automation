@@ -156,7 +156,7 @@ class BootKeyGuardTests(unittest.TestCase):
         import core.hyperv_manager as hv
         with m.patch.object(hv, "_vm_record", return_value={"Name": "AcmeWks1001", "State": "Off", "Owned": True}), \
              m.patch.object(hv, "run_ps", return_value=str(media_count)), \
-             m.patch.object(hv, "_send_boot_keypress") as key:
+             m.patch.object(hv, "_boot_installer") as key:        # answers the boot prompt (and checks Setup started)
             hv.start_vm("AcmeWks1001", first_boot=True)
         return key
 
