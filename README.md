@@ -18,10 +18,10 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | OUs, users, shares on a data volume, domain join, baseline GPO | Proven |
 | `preflight`, `destroy`, `doctor`, ownership/containment checks | Proven; covered by offline tests |
 | `verify` (compares the Hyper-V side and the running lab with the config) | Proven live (2026-12-24), on a fresh rebuild: 61 checks, everything passed except the workstation's Windows license, which only needed `activate` (see below) |
-| Full `build` from scratch, standard profile, with generated per-build passwords, the Remote Desktop phase and the latest Windows 11 evaluation ISO | **Proven live (2026-12-24)**: 51 minutes, all phases passed |
+| Full `build` from scratch, standard profile, with generated per-build passwords, the Remote Desktop phase and the latest Windows 11 evaluation ISO | **Proven live (2026-12-24)**: 51 minutes with golden images off, all phases passed (24 minutes on the golden images, see below) |
 | `activate` (activates the lab's evaluation Windows online) | Proven live (2026-12-24): the workstation went from license status 5 to 1 (90 days). The build now runs it at its end |
 | `start`, `stop`, `snapshot`, `snapshots`, `restore`, `snapshot-delete` | Proven live (2026-12-24), including `restore` of a running VM and a check that a file and an AD OU created after the snapshot were gone afterwards |
-| Golden images (`golden build/verify/status/delete`) | Server Core and Server Desktop images built and verified live. The Windows 11 image **cannot be built yet**: its offline work VM cannot activate, so a valid fresh evaluation reads as expired there (see [install_media/README.md](install_media/README.md)). Not yet used by a full lab `build` |
+| Golden images (`golden build/verify/status/delete`), **on** for the two Server images | **Proven live (2026-12-24)**: the Server Core and Server Desktop images built and verified, and a full lab `build` on them (router and domain controller as differencing disks, workstation installed from the ISO) took **24 minutes instead of 51** and `verify` passed 61 of 61. The Windows 11 image **cannot be built yet**: its offline work VM cannot activate, so a valid fresh evaluation reads as expired there (see [install_media/README.md](install_media/README.md)); the shipped config leaves it out |
 | `validate` (config file checks) | Done; the shipped config validates clean and every rule has a test |
 | Per-build generated passwords (nothing secret in the config or git) | **Proven live (2026-12-24)**: a fresh build generated them, every phase signed in with them, and `verify` passed |
 | Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
@@ -76,7 +76,7 @@ python -m venv .venv ; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
 python main.py preflight          # read-only audit of the host; changes nothing
-python main.py build              # stand the lab up (about 50 minutes measured, mostly the three OS installs)
+python main.py build              # stand the lab up (about 24 minutes on the golden images, the shipped setting; the very first build also makes them, about 15 minutes more. About 50 minutes with golden images off)
 python main.py credentials        # show the passwords generated for this build
 python main.py verify             # check the running lab against the config
 python main.py destroy --dry-run  # preview teardown
@@ -130,7 +130,7 @@ three VMs to be restorable.
 ### A class session
 
 ```powershell
-python main.py build                  # once, before term (about 50 minutes)
+python main.py build                  # once, before term (about 24 minutes; the first time it also builds the golden images)
 python main.py snapshot baseline      # known-good starting point
 python main.py stop                   # end of the first session
 
@@ -301,24 +301,30 @@ then a *differencing disk* over it that first-boots with its own name and its ow
 stores only what it changes.
 
 ```powershell
-# in ACME_Automation_Steps.json:  "golden_images": { "enabled": true }
-python main.py golden build           # once: server-core, server-desktop, client (about 7 min each for the Server images)
+# in ACME_Automation_Steps.json (as shipped):
+#   "golden_images": { "enabled": true, "images": ["server-core", "server-desktop"] }
+python main.py golden build           # once: the images the lab uses (about 7 min each for the Server images)
 python main.py golden verify          # boots a throwaway VM from each image and checks it (80-94 s for a Server image)
-python main.py build                  # now: minutes. (Without the images built first, build makes them.)
+python main.py build                  # about 24 minutes. (Without the images built first, build makes them.)
 python main.py destroy ; python main.py build     # a fresh lab for the next class, fast
 ```
 
-Measured on a real host: a Server image installs and captures in 7 minutes, and a VM made from it is up
-with its own name and password in 80-94 seconds. The `client` (Windows 11) image is built first, but it
-**cannot be built yet**: the offline work VM cannot activate, and a fresh Windows 11 evaluation reads as
-expired until it does (see [install_media/README.md](install_media/README.md)), so enabling golden images
-today would stop at that image. A full lab build on top of the images has not been run yet; `enabled`
-ships as `false`.
+Measured on a real host (2026-12-24): a Server image installs and captures in 7 minutes, and a VM made from
+it is up with its own name and password in 80-94 seconds. A whole lab `build` on the two Server images took
+24 minutes instead of 51 (router and domain controller as differencing disks of 1.7 and 2.3 GB, the
+workstation installed from the ISO), and `verify` passed all 61 checks.
+
+`images` says which images the lab uses; a VM whose image is not listed installs Windows from the ISO as it
+does with golden images off. The shipped config **leaves out `client`** (Windows 11): its offline work VM
+cannot activate, and a fresh Windows 11 evaluation reads as expired until it does (see
+[install_media/README.md](install_media/README.md)), so that image cannot be built yet and the workstation
+installs from the ISO. Add `"client"` to the list once it can be.
 An interrupted image build resumes when you run the same command again (the work VM's throwaway password
 is kept in `.secrets/` until the image is captured).
 
-* Off by default; with it off nothing changes. The work VMs have reserved names, carry the ownership tag and
-  have **no network at all**; the throwaway password used to build an image exists only in memory.
+* Set `"enabled": false` and nothing changes: every VM installs Windows from the ISO. The work VMs have
+  reserved names, carry the ownership tag and have **no network at all**; the throwaway password used to
+  build an image exists only in memory.
 * An image built from an older ISO is reported as out of date (still usable); one that is too small for the
   config, or the wrong edition, is refused until rebuilt. Images are never rebuilt or deleted while a VM is
   built on them, and `destroy` leaves them alone.

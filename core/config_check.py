@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 REQUIRED_ROLES = ("router", "domain_controller", "workstation")
 KNOWN_ROLES = REQUIRED_ROLES + ("storage",)
+GOLDEN_IMAGE_KEYS = ("server-core", "server-desktop", "client")      # the same list as core/golden.py KEYS (a test keeps them equal)
 
 # The least RAM each kind of VM can be installed and run with (GB).  A resource profile may shrink the
 # lab, but not below these: Windows 11 Setup refuses 3 GB, and Server with a desktop wants 2 GB.
@@ -343,6 +344,16 @@ def validate(cfg: dict) -> list[Issue]:
         err("golden_images.enabled", "must be true or false")
     if gi.get("enabled") and not _LAB_ID.match(str(lab_id)):
         err("golden_images", "golden images need a short lab_id (see hyperv.lab_id)")
+    images = gi.get("images")
+    if images is not None:
+        if not isinstance(images, list) or not all(isinstance(i, str) for i in images):
+            err("golden_images.images", f"must be a list of image names (choose from: {', '.join(GOLDEN_IMAGE_KEYS)})")
+        else:
+            for n, image in enumerate(images):
+                if image not in GOLDEN_IMAGE_KEYS:
+                    err(f"golden_images.images[{n}]", f"'{image}' is not a golden image (choose from: {', '.join(GOLDEN_IMAGE_KEYS)})")
+            if gi.get("enabled") and not images:
+                warn("golden_images.images", "no image is listed, so golden images change nothing; set enabled to false instead")
 
     # ── Install media ────────────────────────────────────────────────────────
     media = cfg.get("install_media") or {}

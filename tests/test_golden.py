@@ -82,15 +82,19 @@ class NamingTests(unittest.TestCase):
                 g.vm_name("client")
 
     def test_roles_map_to_images(self):
-        self.assertEqual(g.key_for_role("router"), "server-core")
-        self.assertEqual(g.key_for_role("domain_controller"), "server-desktop")
-        self.assertEqual(g.key_for_role("storage"), "server-desktop")
-        self.assertEqual(g.key_for_role("workstation"), "client")
-        self.assertIsNone(g.key_for_role("nonsense"))
+        """With every image in use (not the shipped config, which leaves the Windows 11 one out)."""
+        with m.patch.object(g, "configured_keys", return_value=list(g.KEYS)):
+            self.assertEqual(g.key_for_role("router"), "server-core")
+            self.assertEqual(g.key_for_role("domain_controller"), "server-desktop")
+            self.assertEqual(g.key_for_role("storage"), "server-desktop")
+            self.assertEqual(g.key_for_role("workstation"), "client")
+            self.assertIsNone(g.key_for_role("nonsense"))
+        self.assertEqual(g.ROLE_KEY["workstation"], "client")
 
     def test_keys_for_the_lab(self):
-        self.assertEqual(g.keys_for(), ["server-core", "server-desktop", "client"])
-        self.assertEqual(g.keys_for([cl.get_router_name()]), ["server-core"])
+        with m.patch.object(g, "configured_keys", return_value=list(g.KEYS)):
+            self.assertEqual(g.keys_for(), ["server-core", "server-desktop", "client"])
+            self.assertEqual(g.keys_for([cl.get_router_name()]), ["server-core"])
 
     def test_disk_size_is_the_largest_any_vm_on_the_image_needs(self):
         by_role = {v["role"]: int(v["disk_gb"]) for v in cl.get_vms()}
@@ -837,7 +841,7 @@ class EnsureForLabTests(unittest.TestCase):
     def test_builds_only_missing_images_then_requires_all_to_be_ready(self):
         states = {"server-core": "ready", "server-desktop": "missing", "client": "ready"}
         built = []
-        with m.patch.object(g, "enabled", return_value=True), \
+        with m.patch.object(g, "enabled", return_value=True), m.patch.object(g, "configured_keys", return_value=list(g.KEYS)), \
              m.patch.object(g, "status", side_effect=lambda k: {"state": states[k]}), \
              m.patch.object(g, "build_image", side_effect=lambda k, **kw: built.append(k) or 0), \
              m.patch.object(g, "require_ready") as ready, quiet():
@@ -849,7 +853,7 @@ class EnsureForLabTests(unittest.TestCase):
         self.assertEqual(g.build_order(["server-core", "server-desktop", "client"]), ["client", "server-core", "server-desktop"])
         self.assertEqual(g.build_order(["server-desktop", "server-core"]), ["server-core", "server-desktop"])
         built = []
-        with m.patch.object(g, "enabled", return_value=True), \
+        with m.patch.object(g, "enabled", return_value=True), m.patch.object(g, "configured_keys", return_value=list(g.KEYS)), \
              m.patch.object(g, "status", return_value={"state": "missing"}), \
              m.patch.object(g, "build_image", side_effect=lambda k, **kw: built.append(k) or 0), \
              m.patch.object(g, "require_ready"), quiet():
@@ -898,12 +902,122 @@ class PreflightGoldenTests(unittest.TestCase):
         self.assertIn("golden build", c.detail)
 
 
+SERVER_ONLY = {"enabled": True, "dir": "golden", "images": ["server-core", "server-desktop"]}
+
+
+class ImageSelectionTests(unittest.TestCase):
+    """golden_images.images: which images a lab uses.  A role without one installs Windows from the ISO."""
+
+    def cfg(self, **golden):
+        base = {"enabled": True, "dir": "golden"}
+        base.update(golden)
+        return m.patch.object(cl, "get_golden_config", return_value=base)
+
+    def test_every_image_is_used_when_the_list_is_not_given(self):
+        with self.cfg():
+            self.assertEqual(g.configured_keys(), list(g.KEYS))
+
+    def test_only_the_listed_images_are_used_in_a_fixed_order(self):
+        with self.cfg(images=["server-desktop", "server-core"]):
+            self.assertEqual(g.configured_keys(), ["server-core", "server-desktop"])
+
+    def test_an_empty_list_uses_none_and_an_unknown_name_is_ignored(self):
+        with self.cfg(images=[]):
+            self.assertEqual(g.configured_keys(), [])
+        with self.cfg(images=["server-core", "nonsense"]):
+            self.assertEqual(g.configured_keys(), ["server-core"])
+
+    def test_the_config_checker_and_golden_agree_on_the_image_names(self):
+        from core import config_check
+        self.assertEqual(config_check.GOLDEN_IMAGE_KEYS, g.KEYS)
+
+    def test_a_role_is_built_on_an_image_only_when_its_image_is_listed(self):
+        with self.cfg(images=["server-core", "server-desktop"]):
+            self.assertEqual(g.key_for_role("router"), "server-core")
+            self.assertEqual(g.key_for_role("domain_controller"), "server-desktop")
+            self.assertIsNone(g.key_for_role("workstation"))
+            self.assertTrue(g.uses_image("router"))
+            self.assertFalse(g.uses_image("workstation"))
+
+    def test_nothing_uses_an_image_while_golden_images_are_off(self):
+        with self.cfg(enabled=False, images=["server-core"]):
+            self.assertFalse(g.uses_image("router"))
+
+    def test_the_lab_needs_only_the_listed_images(self):
+        with self.cfg(images=["server-core", "server-desktop"]):
+            self.assertEqual(g.keys_for(), ["server-core", "server-desktop"])
+            self.assertEqual(g.keys_for([hv.WORKSTATION_VM]), [])
+            self.assertEqual(g.keys_for([hv.ROUTER_VM]), ["server-core"])
+
+    def test_the_build_makes_and_requires_only_the_listed_images(self):
+        built = []
+        with self.cfg(images=["server-core", "server-desktop"]), \
+             m.patch.object(g, "status", return_value={"state": "missing"}), \
+             m.patch.object(g, "build_image", side_effect=lambda k, **kw: built.append(k) or 0), \
+             m.patch.object(g, "require_ready") as ready, quiet():
+            g.ensure_for_lab()
+        self.assertEqual(built, ["server-core", "server-desktop"])
+        self.assertEqual([c.args[0] for c in ready.call_args_list], ["server-core", "server-desktop"])
+
+    def test_preflight_checks_only_the_listed_images(self):
+        st = {"state": "ready", "usable": True, "reasons": [], "meta": {"built": "2026-12-24T00:00:00"}, "used_gb": 5.0}
+        with self.cfg(images=["server-core", "server-desktop"]), m.patch.object(g, "status", return_value=st):
+            names = [c.name for c in preflight.check_golden([hv.ROUTER_VM, hv.DC_VM, hv.WORKSTATION_VM])]
+        self.assertEqual(len(names), 2)
+        self.assertFalse(any("client" in n for n in names), names)
+
+    def test_a_golden_answer_file_is_written_only_for_the_vms_built_on_an_image(self):
+        written = {}
+        with self.cfg(images=["server-core", "server-desktop"]), \
+             m.patch.object(hv, "_vm_record", return_value=None), m.patch.object(hv, "create_unattend_directory"), \
+             m.patch.object(hv, "write_unattend", side_effect=lambda vm, role, **kw: written.update({role: kw["generalized"]})):
+            hv.generate_unattend_files()
+        self.assertEqual(written, {"router": True, "domain_controller": True, "workstation": False})
+
+    def test_the_workstation_installs_from_the_iso_and_the_servers_use_their_image(self):
+        made = {}
+
+        def fake_create_from(vm, parent_vhd=None, golden_key=None, **_):
+            made[vm["role"]] = (parent_vhd, golden_key)
+        by_role = {v["role"]: v for v in cl.get_vms()}
+        with self.cfg(images=["server-core", "server-desktop"]), \
+             m.patch.object(g, "require_ready", side_effect=lambda k: Path(f"C:/img/{k}.vhdx")), \
+             m.patch.object(hv, "create_vm_from", side_effect=fake_create_from):
+            for role in ("router", "domain_controller", "workstation"):
+                hv.create_vm(by_role[role])
+        self.assertEqual(made["workstation"], (None, None))
+        self.assertEqual(made["router"][1], "server-core")
+        self.assertEqual(made["domain_controller"][1], "server-desktop")
+        self.assertTrue(made["router"][0].endswith("server-core.vhdx"))
+
+    def test_the_status_says_which_images_this_lab_does_not_use(self):
+        with self.cfg(images=["server-core", "server-desktop"]), \
+             m.patch.object(g, "status", return_value={"state": "missing", "key": "x"}), \
+             m.patch.object(g, "format_status", return_value=["(table)"]), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            g.show_status()
+        self.assertIn("Not used by this lab: client", out.getvalue())
+        self.assertIn("install Windows from the ISO", out.getvalue())
+
+
 class DefaultsTests(unittest.TestCase):
+    def shipped(self):
+        return json.loads((cl.PROJECT_ROOT / "ACME_Automation_Steps.json").read_text(encoding="utf-8"))
+
     def test_the_shipped_config_keeps_golden_images_off_until_proven(self):
         # flipping this on is a deliberate decision recorded in the README, not an accident
-        cfg = json.loads((cl.PROJECT_ROOT / "ACME_Automation_Steps.json").read_text(encoding="utf-8"))
+        cfg = self.shipped()
         self.assertIn("golden_images", cfg)
         self.assertIn(cfg["golden_images"]["enabled"], (True, False))
+
+    def test_golden_images_do_not_include_windows_11_while_it_cannot_be_built(self):
+        """The client image's offline work VM cannot activate Windows 11 (README, install_media/README.md): with golden
+        images on, the shipped config must leave it out so the workstation installs from the ISO.  Remove this test
+        when the client image can be built."""
+        gi = self.shipped()["golden_images"]
+        if gi["enabled"]:
+            self.assertIsInstance(gi.get("images"), list)
+            self.assertNotIn("client", gi["images"])
 
     def test_the_cli_knows_the_command(self):
         import main

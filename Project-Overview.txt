@@ -55,7 +55,7 @@ Everything above comes from ACME_Automation_Steps.json; changing the config chan
                     ISOs present, disk and RAM, VM specs meet the OS minimums, no name or subnet
                     collisions, credentials state.
 2. Credentials    - generates this build's passwords into .secrets/ (never the config, never git).
-3. Golden images  - only if enabled: builds any missing golden image (see below).
+3. Golden images  - builds any missing golden image the lab uses (see below); skipped when they are off.
 4. VM deployment  - creates the private switch and the three VMs (memory capped at the configured
                     size), installs Windows unattended (answer-file ISO, boot-from-DVD key sent through
                     Hyper-V) or boots them from the golden images, ejects the media and deletes the
@@ -83,7 +83,9 @@ The PowerShell lives in scripts/ as real .ps1 files.
 python main.py validate          is the config file consistent? (no host needed)
 python main.py preflight         is this host ready?
 python main.py profiles          how much RAM each profile needs, and which fit right now
-python main.py build             about 50 minutes (measured: 51), mostly the three OS installs
+python main.py build             about 24 minutes on the golden images (the shipped setting; the first build
+                                 also makes them, about 15 minutes more); about 50 (measured: 51) with them
+                                 off, mostly the three OS installs
                                  (add --profile small on a PC with 10-16 GB free instead of 18)
 python main.py verify            does the running lab match the config? (exit code 1 if not)
 python main.py activate          activate the evaluation Windows online (the build already does; use it
@@ -160,11 +162,12 @@ Status: unit-tested; not yet run on real VMs.
 
 ## Golden images: rebuild in minutes
 
-Installing Windows is most of a build. With `"golden_images": {"enabled": true}` the three Windows
-flavours (Server Core for the router, Server with Desktop Experience for the DC, Windows 11 for the
-workstation) are each installed ONCE in an offline work VM, generalized with Sysprep, and kept
-read-only in golden/. Every lab VM is then a differencing disk on the matching image: it first-boots
-in a few minutes with its own name and password and stores only what it changes.
+Installing Windows is most of a build. With `"golden_images": {"enabled": true, "images": [...]}` each
+Windows flavour in the list (Server Core for the router, Server with Desktop Experience for the DC, Windows
+11 for the workstation) is installed ONCE in an offline work VM, generalized with Sysprep, and kept
+read-only in golden/. Every lab VM of that flavour is then a differencing disk on the image: it first-boots
+in a few minutes with its own name and password and stores only what it changes. A VM whose image is not
+listed installs from the ISO as usual.
 
 ```
 python main.py golden build      once (about 7 minutes each for the two Server images)
@@ -174,10 +177,12 @@ python main.py golden status
 
 Proven live (2026-12-24): the Server Core and Server Desktop images build in about 7 minutes each, and a
 throwaway VM made from either comes up (own name, own administrator password, licensed) in 80-94 seconds,
-against 8+ minutes for an install. The Windows 11 image cannot be built yet: its offline work VM cannot
-activate, and a fresh Windows 11 evaluation reads as expired (status 5) until it has (see the lessons
-below), so the build refuses to capture it. Not yet run: a full lab `build` on top of golden images, so
-`golden_images.enabled` ships as false.
+against 8+ minutes for an install. A full lab `build` on the two Server images (router and domain
+controller as differencing disks of 1.7 and 2.3 GB, the workstation installed from the ISO) took 24
+minutes instead of 51, and `verify` passed 61 of 61. It ships ON for those two images. The Windows 11
+image cannot be built yet: its offline work VM cannot activate, and a fresh Windows 11 evaluation reads as
+expired (status 5) until it has (see the lessons below), so the build refuses to capture it and the shipped
+`images` list leaves `client` out.
 
 ## Lessons from running it (all fixed; each has a test)
 

@@ -77,8 +77,24 @@ def enabled() -> bool:
     return bool(cl.get_golden_config().get("enabled"))
 
 
+def configured_keys() -> list[str]:
+    """The images this lab uses: golden_images.images (a list), or every image when it is not given.
+    A role whose image is not listed installs Windows from the ISO like it does with golden images off."""
+    listed = cl.get_golden_config().get("images")
+    if not isinstance(listed, list):
+        return list(KEYS)
+    return [k for k in KEYS if k in listed]
+
+
 def key_for_role(role: str) -> str | None:
-    return ROLE_KEY.get(role)
+    """The image a VM of this role is built on, or None when the lab does not use one for it."""
+    key = ROLE_KEY.get(role)
+    return key if key in configured_keys() else None
+
+
+def uses_image(role: str) -> bool:
+    """True when golden images are on AND this role is built on one."""
+    return enabled() and key_for_role(role) is not None
 
 
 def _work_vm_name(suffix: str) -> str:
@@ -115,7 +131,7 @@ def keys_for(names=None) -> list[str]:
         roles = [by_name[n] for n in names if n in by_name]
     out = []
     for r in roles:
-        k = ROLE_KEY.get(r)
+        k = key_for_role(r)
         if k and k not in out:
             out.append(k)
     return out
@@ -239,6 +255,11 @@ def show_status() -> int:
     print("\n".join(format_status([status(k) for k in KEYS])))
     if not enabled():
         print('\n  Golden images are OFF ("golden_images": {"enabled": false}). Turn them on in the config to use them in builds.')
+    else:
+        unused = [k for k in KEYS if k not in configured_keys()]
+        if unused:
+            print(f"\n  Not used by this lab: {', '.join(unused)} (golden_images.images lists {', '.join(configured_keys()) or 'none'});"
+                  " the VMs of those roles install Windows from the ISO.")
     print()
     return 0
 

@@ -45,4 +45,6 @@ number is not by itself proof** of a good evaluation; the activation result is.
 A golden-image work VM is offline by design, so it can never activate. The `client`
 (Windows 11) image therefore cannot be validated that way: `golden build client` reads the
 unactivated state as 5 and refuses to capture it. Until that is solved (for example by an
-online activation check), build the workstation from the ISO, as a normal `build` does.
+online activation check), build the workstation from the ISO, as a normal `build` does. The
+shipped config does exactly that: `golden_images.images` lists only the two Server images, so the
+workstation installs from the ISO while the router and domain controller use golden images.

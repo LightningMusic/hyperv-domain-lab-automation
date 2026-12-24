@@ -210,7 +210,7 @@ def generate_unattend_files(only=None):
     create_unattend_directory()
     for vm in [n for n in (only or CORE_VMS) if not _vm_record(n)]:
         role = _role_of(vm)
-        write_unattend(vm, role, generalized=golden.enabled())
+        write_unattend(vm, role, generalized=golden.uses_image(role))
 
 
 # IMAPI2FS cannot hand a stream to PowerShell directly, so a tiny C# helper copies the image
@@ -388,7 +388,8 @@ def _ensure_vm_data_disk(name: str, disk_path: str, size_gb: int):
 def create_vm(vm: dict):
     """
     Create one lab VM.  With golden images enabled it is built on a differencing disk over the
-    golden image for its role (core/golden.py), otherwise Windows is installed from the ISO.
+    golden image for its role (core/golden.py), if the lab uses an image for that role; otherwise
+    Windows is installed from the ISO.
     """
     from core import golden
     key = golden.key_for_role(vm.get("role", "")) if golden.enabled() else None

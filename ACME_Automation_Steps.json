@@ -11,9 +11,10 @@
   },
 
   "golden_images": {
-    "enabled": false,
+    "enabled": true,
     "dir":     "golden",
-    "_note":   "true = lab VMs are differencing disks on golden images (Windows installed and Sysprepped once; see core/golden.py). Build them with: python main.py golden build. Off = every VM installs Windows from the ISO."
+    "images":  ["server-core", "server-desktop"],
+    "_note":   "true = lab VMs are differencing disks on golden images (Windows installed and Sysprepped once; see core/golden.py). Build them with: python main.py golden build. images = which images the lab uses; a VM whose image is not listed installs Windows from the ISO. 'client' (Windows 11) is left out for now: its offline work VM cannot activate Windows 11, so that image cannot be built yet (README). false = every VM installs Windows from the ISO."
   },
 
   "preflight": {

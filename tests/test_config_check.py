@@ -186,6 +186,20 @@ class MutationTests(unittest.TestCase):
     def test_golden_flag_must_be_a_boolean(self):
         self.expect(lambda c: c.update(golden_images={"enabled": "yes"}), "true or false")
 
+    def test_golden_images_must_be_a_list_of_known_images(self):
+        self.expect(lambda c: c.update(golden_images={"enabled": True, "images": "server-core"}), "list of image names")
+        self.expect(lambda c: c.update(golden_images={"enabled": True, "images": [3]}), "list of image names")
+        self.expect(lambda c: c.update(golden_images={"enabled": True, "images": ["server-core", "windows-11"]}),
+                    "'windows-11' is not a golden image")
+
+    def test_a_valid_image_list_is_accepted(self):
+        cfg = shipped()
+        cfg["golden_images"] = {"enabled": True, "images": ["server-core", "server-desktop"]}
+        self.assertEqual(messages(cfg) + messages(cfg, "WARN"), [])
+
+    def test_listing_no_image_while_golden_images_are_on_is_pointless(self):
+        self.expect(lambda c: c.update(golden_images={"enabled": True, "images": []}), "set enabled to false", level="WARN")
+
     def test_iso_names_get_a_warning(self):
         self.expect(lambda c: c["install_media"].update(windows_iso="install_media/win11.zip"), "does not end in .iso", level="WARN")
 

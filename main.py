@@ -35,7 +35,8 @@ Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--
   snapshot-delete NAME
   golden status|build|verify|delete [IMAGE]
               golden images: install Windows once, build lab VMs as differencing disks on it
-              (turn on with "golden_images": {"enabled": true} in the config)
+              (on in the shipped config for the two Server images: "golden_images":
+              {"enabled": true, "images": ["server-core", "server-desktop"]})
   doctor      repair: clear broken VM records left by failed builds, and re-adopt this
               lab's switch if a host reboot cleared its ownership note
   reset       forget the build checkpoint
