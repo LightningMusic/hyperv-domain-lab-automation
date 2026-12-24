@@ -29,7 +29,7 @@ def build_plan(facts: dict | None = None) -> dict:
     switches = {s["Name"]: s for s in facts["switches"]}
 
     plan = {"vms": [], "switches": [], "skipped": [], "ghosts": []}
-    for name in ownership.lab_vm_names():
+    for name in ownership.allowed_vm_names():          # the lab's VMs, and any leftover golden-image work VM
         if name in present:
             if present[name].get("Owned"):
                 plan["vms"].append(name)
@@ -56,6 +56,7 @@ def print_plan(plan: dict) -> None:
     print(f"    - delete folder    {get_lab_root()}  (VM disks, only inside the project)")
     print(f"    - delete generated {get_unattend_dir()}  (answer files)")
     print("    - clear            state/manifest.json, the build checkpoint and the generated lab passwords")
+    print("    - keep             golden images (they are reusable; remove one with 'python main.py golden delete KEY')")
     for line in plan["skipped"]:
         print(f"    ! {line}")
     for g in plan["ghosts"]:
@@ -109,7 +110,7 @@ def _remove_switch(name: str) -> None:
 
 def _clean_generated(skipped_any: bool) -> None:
     unattend = Path(get_unattend_dir())
-    for name in ownership.lab_vm_names():
+    for name in ownership.allowed_vm_names():
         d = unattend / name
         if d.exists():
             ownership.assert_inside_project(d)

@@ -10,6 +10,12 @@
     "windows_iso": "install_media/Windows_11_Eval.iso"
   },
 
+  "golden_images": {
+    "enabled": false,
+    "dir":     "golden",
+    "_note":   "true = lab VMs are differencing disks on golden images (Windows installed and Sysprepped once; see core/golden.py). Build them with: python main.py golden build. Off = every VM installs Windows from the ISO."
+  },
+
   "preflight": {
     "min_free_gb":      80,
     "_note":            "Disks are dynamic: the full lab (router, DC with 2 data disks, workstation) measured 38 GB on disk after a complete build, so 80 GB leaves about 2x margin for install-time growth.",

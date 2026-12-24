@@ -101,9 +101,10 @@ def _role_of(vm_name: str) -> str:
 
 # ── Unattend answer file ─────────────────────────────────────────────────────
 
-def _unattend_xml(computer_name: str, image_index: int) -> str:
-    """UEFI/GPT unattended install + local Administrator, no OOBE prompts."""
-    pw    = xml_escape(get_admin_password())
+def _unattend_xml(computer_name: str, image_index: int, password: str | None = None) -> str:
+    """UEFI/GPT unattended install + local Administrator, no OOBE prompts.
+    `password` defaults to the lab's administrator password."""
+    pw    = xml_escape(get_admin_password() if password is None else password)
     wcm   = 'xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State"'
     ident = 'processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"'
     return f"""<?xml version="1.0" encoding="utf-8"?>
@@ -179,20 +180,37 @@ def _unattend_path(vm_name: str) -> str:
     return os.path.join(UNATTEND_DIR, vm_name, "autounattend.xml")
 
 
+def write_unattend(vm_name: str, role: str, password: str | None = None, generalized: bool = False) -> str:
+    """
+    Write the answer file for one VM and return its path.  A VM built on a generalized golden
+    image reads the same file on its first boot, but Windows looks for it under the name
+    'unattend.xml' (the install-time name, 'autounattend.xml', only counts while Setup runs), so
+    a copy under that name is written next to it.
+    """
+    _, _, idx = _install_profile(role)
+    path = _unattend_path(vm_name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    xml = _unattend_xml(vm_name, idx, password)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(xml)
+    if generalized:
+        with open(os.path.join(os.path.dirname(path), "unattend.xml"), "w", encoding="utf-8") as f:
+            f.write(xml)
+    log.info(f"Unattend written: {path}")
+    return path
+
+
 def generate_unattend_files(only=None):
     """
     Write an answer file for each of `only` (default: every core VM) that does not exist yet.
     The administrator password is in them, so they are gitignored, short-lived, and deleted
     again by finalize_install() once the VM is installed (an existing VM never gets one rewritten).
     """
+    from core import golden
     create_unattend_directory()
     for vm in [n for n in (only or CORE_VMS) if not _vm_record(n)]:
-        _, _, idx = _install_profile(_role_of(vm))
-        path = _unattend_path(vm)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(_unattend_xml(vm, idx))
-        log.info(f"Unattend written: {path}")
+        role = _role_of(vm)
+        write_unattend(vm, role, generalized=golden.enabled())
 
 
 # IMAPI2FS cannot hand a stream to PowerShell directly, so a tiny C# helper copies the image
@@ -369,9 +387,24 @@ def _ensure_vm_data_disk(name: str, disk_path: str, size_gb: int):
 
 def create_vm(vm: dict):
     """
-    Create one Gen2 VM on the lab's private switch, tagged and recorded.
-    Idempotent: an existing VM that carries our tag is left alone; one that
-    does not is never touched (OwnershipError).
+    Create one lab VM.  With golden images enabled it is built on a differencing disk over the
+    golden image for its role (core/golden.py), otherwise Windows is installed from the ISO.
+    """
+    from core import golden
+    key = golden.key_for_role(vm.get("role", "")) if golden.enabled() else None
+    parent = str(golden.require_ready(key)) if key else None
+    create_vm_from(vm, parent_vhd=parent, golden_key=key)
+
+
+def create_vm_from(vm: dict, parent_vhd: str | None = None, golden_key: str | None = None,
+                   password: str | None = None):
+    """
+    Create one Gen2 VM, tagged and recorded.  Idempotent: an existing VM that carries our tag is
+    left alone; one that does not is never touched (OwnershipError).
+
+    parent_vhd  build the system disk as a differencing disk on this golden image (no install ISO)
+    password    administrator password for the answer file (default: the lab's)
+    vm["network"]  the switch to connect to; None leaves the VM disconnected (golden-image work)
     """
     name = vm["name"]
     ownership.assert_vm_allowed(name)
@@ -397,20 +430,32 @@ def create_vm(vm: dict):
     ownership.assert_inside_project(vm_path)
     os.makedirs(vm_path, exist_ok=True)
 
-    if not os.path.exists(_unattend_path(name)):
-        generate_unattend_files()
+    if password is not None or not os.path.exists(_unattend_path(name)):
+        create_unattend_directory()
+        write_unattend(name, role, password, generalized=parent_vhd is not None)
     _build_unattend_iso(name, iso_out)
 
-    # Only the router gets the second (Uplink) NIC; only Windows 11 needs Secure Boot + a TPM 2.0.
-    uplink_nic = render("host/create_vm_uplink_nic", uplink_id=UPLINK_ID) if role == "router" else ""
+    # Only the router gets the second (Uplink) NIC (a golden-image work VM never does, whatever its
+    # install profile); only Windows 11 needs Secure Boot + a TPM 2.0.
+    uplink_nic = render("host/create_vm_uplink_nic", uplink_id=UPLINK_ID) if vm.get("uplink", role == "router") else ""
     vtpm = render("host/create_vm_vtpm") if flavor == "client" else ""
+    if parent_vhd:
+        ownership.assert_inside_project(parent_vhd)
+        disk_setup = render("host/create_vm_disk_diff", parent=parent_vhd)
+        media = render("host/create_vm_media_answer_only", unattend_iso=iso_out)
+    else:
+        disk_setup = render("host/create_vm_disk_new", disk_size=f"{disk}GB")
+        media = render("host/create_vm_media_install", install_iso=iso, unattend_iso=iso_out)
 
     ps = render("host/create_vm", name=name, vm_path=vm_path, vhd_path=vhd_path,
-                disk_size=f"{disk}GB", ram=f"{ram}MB", cpu=cpu, switch=sw,
-                notes=ownership.note("vm"), install_iso=iso, unattend_iso=iso_out,
-                uplink_nic=uplink_nic, tpm=vtpm)
+                disk=disk_setup.strip(), ram=f"{ram}MB", cpu=cpu,
+                switch_arg=f'-SwitchName "{sw}"' if sw else "",
+                notes=ownership.note("vm"), uplink_nic=uplink_nic, tpm=vtpm, media=media.strip())
     run_ps(ps, timeout=300)
-    ownership.record("vm", name, path=vm_path, vhd=vhd_path, role=role)
+    info = {"path": vm_path, "vhd": vhd_path, "role": role}
+    if golden_key:
+        info["golden"] = golden_key
+    ownership.record("vm", name, **info)
 
     for i, size in enumerate(vm.get("additional_disks_gb", []), 1):
         dp = os.path.join(vm_path, f"{name}_data{i}.vhdx")
@@ -455,9 +500,11 @@ def start_vm(name: str, first_boot: bool = False):
     media = run_ps(f'@(Get-VMDvdDrive -VMName "{name}" | Where-Object {{ $_.Path }}).Count',
                    return_output=True, timeout=60)
     install_media_mounted = (media or "0").strip().splitlines()[-1] not in ("0", "")
+    # A VM built on a golden image has only the answer-file ISO: there is no installer to wake up.
+    from_golden = bool(ownership.entries().get(f"vm:{name}", {}).get("golden"))
     log.info(f"Starting: {name}")
     run_ps(f'Start-VM -Name "{name}"', timeout=120)
-    if first_boot and install_media_mounted:
+    if first_boot and install_media_mounted and not from_golden:
         _send_boot_keypress(name)
 
 

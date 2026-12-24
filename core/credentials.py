@@ -18,6 +18,7 @@ import json
 import os
 import secrets
 import subprocess
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -124,8 +125,37 @@ def ensure(keys=None) -> dict:
     return data
 
 
+_OVERRIDE: dict = {}
+
+
+def overridden(key: str) -> str | None:
+    """The in-memory override for `key`, if a session_override() block is active."""
+    return _OVERRIDE.get(key)
+
+
+@contextmanager
+def session_override(values: dict):
+    """
+    Use `values` instead of the stored credentials for the duration of the block, in this process
+    only.  Nothing is written anywhere.  A golden image is built with a throwaway administrator
+    password (every VM made from it gets its own, from the lab's credentials), so building one
+    needs neither the lab's passwords nor a lab.
+    """
+    for value in values.values():
+        register_secret(value)
+    saved = dict(_OVERRIDE)
+    _OVERRIDE.update(values)
+    try:
+        yield
+    finally:
+        _OVERRIDE.clear()
+        _OVERRIDE.update(saved)
+
+
 def get(key: str) -> str:
     """One stored password.  Never creates anything."""
+    if key in _OVERRIDE:
+        return _OVERRIDE[key]
     data = _read()
     value = data.get("passwords", {}).get(key)
     if not value:

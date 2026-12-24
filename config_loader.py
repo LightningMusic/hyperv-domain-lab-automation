@@ -77,6 +77,17 @@ def get_unattend_dir():
     return _abs(get_paths().get("unattend_dir", "temp_unattend"))
 
 
+def get_golden_config() -> dict:
+    """golden_images: {enabled, dir}.  Off unless the config turns it on (see core/golden.py)."""
+    cfg = {"enabled": False, "dir": "golden"}
+    cfg.update({k: v for k, v in load_config().get("golden_images", {}).items() if not k.startswith("_")})
+    return cfg
+
+
+def get_golden_dir():
+    return _abs(get_golden_config()["dir"])
+
+
 def get_log_dir():
     return _abs(get_paths().get("log_dir", "logs"))
 
@@ -127,8 +138,11 @@ def _is_generated(raw) -> bool:
 
 
 def _resolve_password(raw, key: str) -> str:
+    from core import credentials
+    override = credentials.overridden(key)       # a throwaway value for this process only (golden image builds)
+    if override is not None:
+        return override
     if _is_generated(raw):
-        from core import credentials
         return credentials.get(key)
     from utils.powershell_runner import register_secret
     register_secret(raw)

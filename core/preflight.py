@@ -88,10 +88,15 @@ def check_ram(facts, vm_names: list[str], headroom_gb: int) -> Check:
     # and must not be counted again (this is what makes a resumed build pass).
     running = {v["Name"] for v in facts.get("vms", []) if v.get("State") == "Running"}
     need = sum(int(v.get("ram_gb", 2)) for v in get_vms() if v["name"] in vm_names and v["name"] not in running)
+    return check_ram_need(facts, need, headroom_gb)
+
+
+def check_ram_need(facts, need_gb: int, headroom_gb: int, what: str = "lab") -> Check:
+    """Is `need_gb` of RAM available while leaving `headroom_gb` for the host?"""
     free = float(facts.get("freeMemGB") or 0)
-    if free - need < headroom_gb:
-        return Check("Free RAM", "FAIL", f"{free:.1f} GB free; lab needs {need} GB + {headroom_gb} GB headroom")
-    return Check("Free RAM", "PASS", f"{free:.1f} GB free; still to start: {need} GB")
+    if free - need_gb < headroom_gb:
+        return Check("Free RAM", "FAIL", f"{free:.1f} GB free; {what} needs {need_gb} GB + {headroom_gb} GB headroom")
+    return Check("Free RAM", "PASS", f"{free:.1f} GB free; still to start: {need_gb} GB")
 
 
 def check_vm_specs() -> list[Check]:
@@ -218,6 +223,26 @@ def check_media_age(max_days: int = 365, now: float | None = None) -> list[Check
     return out
 
 
+def check_golden(vm_names: list[str]) -> list[Check]:
+    """Golden images (core/golden.py): nothing to report while they are off."""
+    from core import golden
+    if not golden.enabled():
+        return []
+    out = []
+    for key in golden.keys_for(vm_names):
+        st = golden.status(key)
+        name = f"Golden image '{key}'"
+        if st["state"] == "missing":
+            out.append(Check(name, "PASS", "not built yet; the build creates it first (one time, a full Windows install)"))
+        elif not st["usable"]:
+            out.append(Check(name, "FAIL", "; ".join(st["reasons"]) + f". Run: python main.py golden build {key} --force"))
+        elif st["state"] == "stale":
+            out.append(Check(name, "WARN", "usable, but " + "; ".join(st["reasons"])))
+        else:
+            out.append(Check(name, "PASS", f"ready ({(st['meta'].get('built') or '')[:10]}, {st['used_gb']:.1f} GB)"))
+    return out
+
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 def run_checks(facts: dict | None = None, vm_names: list[str] | None = None,
@@ -233,6 +258,7 @@ def run_checks(facts: dict | None = None, vm_names: list[str] | None = None,
     checks += [check_disk(cfg["min_free_gb"]), check_ram(facts, vm_names, headroom)]
     checks += [check_credentials(facts, vm_names), check_secrets_ignored()]
     checks += check_vm_specs()
+    checks += check_golden(vm_names)
     checks += check_vm_collisions(facts, vm_names)
     checks += check_switches(facts)
     checks.append(check_subnet_overlap(facts))

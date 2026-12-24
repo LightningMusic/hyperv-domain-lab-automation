@@ -11,6 +11,7 @@ venv/
 
 # ── Everything the tool generates stays out of git ───────────────────────────
 LabVMs/
+golden/
 images/
 state/
 build/

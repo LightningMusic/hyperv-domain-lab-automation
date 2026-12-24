@@ -1,7 +1,7 @@
 """
 main.py - ACME Hyper-V Lab Automation
 
-Usage: python main.py [command] [name] [--dry-run] [--yes] [--force] [--no-wait] [--only router] [--ram-headroom-gb N]
+Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--no-wait] [--only router] [--ram-headroom-gb N]
 
   preflight   read-only audit of the host; changes nothing
   build       stand the lab up (runs preflight first); --only router builds just
@@ -18,6 +18,9 @@ Usage: python main.py [command] [name] [--dry-run] [--yes] [--force] [--no-wait]
   snapshots         list the snapshot sets
   restore NAME      roll every lab VM back to a snapshot (discards what happened since)
   snapshot-delete NAME
+  golden status|build|verify|delete [IMAGE]
+              golden images: install Windows once, build lab VMs as differencing disks on it
+              (turn on with "golden_images": {"enabled": true} in the config)
   doctor      repair: clear broken VM records left by failed builds, and re-adopt this
               lab's switch if a host reboot cleared its ownership note
   reset       forget the build checkpoint
@@ -119,6 +122,44 @@ def cmd_snapshot_delete(opts):
     return lifecycle.delete_snapshot(_name(opts), assume_yes=opts.yes, dry_run=opts.dry_run)
 
 
+GOLDEN_USAGE = ("usage:  python main.py golden status\n"
+                "        python main.py golden build [IMAGE]    (default: every image the lab needs)\n"
+                "        python main.py golden verify [IMAGE]   boot a throwaway VM from an image and check it\n"
+                "        python main.py golden delete IMAGE\n"
+                "  IMAGE is one of: server-core, server-desktop, client")
+
+
+def cmd_golden(opts):
+    from core import golden
+    action = opts.name or "status"
+    keys = [opts.target] if opts.target else golden.keys_for()
+    try:
+        if action == "status":
+            print("\n💿 Golden images\n")
+            return golden.show_status()
+        if action == "build":
+            print("\n💿 Build golden images\n")
+            rc = 0
+            for key in keys:
+                rc = golden.build_image(key, force=opts.force, dry_run=opts.dry_run,
+                                        ram_headroom_gb=opts.ram_headroom_gb) or rc
+            return rc
+        if action == "verify":
+            print("\n💿 Check golden images\n")
+            rc = 0
+            for key in keys:
+                rc = golden.verify_image(key, ram_headroom_gb=opts.ram_headroom_gb) or rc
+            return rc
+        if action == "delete":
+            if not opts.target:
+                raise lifecycle.LifecycleError("golden delete needs an image name\n" + GOLDEN_USAGE)
+            return golden.delete_image(opts.target, assume_yes=opts.yes, dry_run=opts.dry_run)
+        raise lifecycle.LifecycleError(f"unknown golden action '{action}'\n" + GOLDEN_USAGE)
+    except golden.GoldenError as e:
+        print(f"\n  ! {e}\n")
+        return 1
+
+
 def cmd_destroy(opts):
     print("\n🗑  Destroy lab\n")
     teardown(dry_run=opts.dry_run, assume_yes=opts.yes)
@@ -175,16 +216,19 @@ DISPATCH = {
     "snapshots": cmd_snapshots,
     "restore":   cmd_restore,
     "snapshot-delete": cmd_snapshot_delete,
+    "golden":    cmd_golden,
 }
 
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="main.py", description="ACME Hyper-V Lab Automation Tool")
     parser.add_argument("command", nargs="?", choices=DISPATCH.keys())
-    parser.add_argument("name", nargs="?", help="snapshot name (snapshot, restore, snapshot-delete)")
+    parser.add_argument("name", nargs="?", help="snapshot name (snapshot, restore, snapshot-delete) or golden action (status, build, verify, delete)")
+    parser.add_argument("target", nargs="?", help="golden: the image (server-core, server-desktop, client)")
     parser.add_argument("--dry-run", action="store_true", help="show what would happen; change nothing")
     parser.add_argument("--yes", action="store_true", help="skip confirmation prompts")
-    parser.add_argument("--force", action="store_true", help="stop: power the VMs off instead of a graceful shutdown")
+    parser.add_argument("--force", action="store_true",
+                        help="stop: power the VMs off instead of a graceful shutdown; golden build: remove a leftover build VM and rebuild")
     parser.add_argument("--no-wait", action="store_true", help="start: do not wait for each guest to answer")
     parser.add_argument("--only", choices=["router"],
                         help="build/preflight only part of the lab (router = switch + router VM + NAT smoke test)")

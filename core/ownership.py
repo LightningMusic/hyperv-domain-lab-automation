@@ -98,12 +98,23 @@ def lab_vm_names() -> list[str]:
     return [v["name"] for v in get_vms()]
 
 
+def golden_vm_names() -> list[str]:
+    """The reserved names of the short-lived VMs that build and test golden images (core/golden.py)."""
+    from core import golden            # imported here: golden depends on this module
+    return golden.vm_names()
+
+
+def allowed_vm_names() -> list[str]:
+    """Every VM name this tool may ever touch: the lab's, plus the golden-image work VMs."""
+    return lab_vm_names() + golden_vm_names()
+
+
 def lab_switch_names() -> list[str]:
     return [get_internal_switch()]
 
 
 def assert_vm_allowed(name: str) -> None:
-    if name not in lab_vm_names():
+    if name not in allowed_vm_names():
         raise OwnershipError(f"VM '{name}' is not defined in this lab's config; refusing to touch it.")
 
 

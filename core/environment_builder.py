@@ -19,7 +19,7 @@ from core.hyperv_manager import (
     exec_in_vm,
     license_problems,
 )
-from core                     import credentials
+from core                     import credentials, golden
 from core.preflight           import run_preflight
 from core.network_config      import configure_networking, configure_router, verify_router, renew_dhcp
 from core.validators          import is_domain_joined, gpo_applied
@@ -75,6 +75,10 @@ def _run_phase(title: str, func):
 def ensure_credentials():
     # The one place lab passwords are created (see core/credentials.py); resumes reuse them.
     credentials.ensure()
+
+
+def ensure_golden_images(names=None, ram_headroom_gb=None):
+    golden.ensure_for_lab(names, ram_headroom_gb)        # no-op unless golden_images.enabled
 
 
 def deploy_vms():
@@ -137,6 +141,7 @@ def _router_only_phases(ram_headroom_gb):
 
     def deploy():
         create_lab_directory()
+        golden.ensure_for_lab([ROUTER_VM], ram_headroom_gb)
         generate_unattend_files(only=[ROUTER_VM])
         create_lab_switch()
         create_router_vm()
@@ -164,6 +169,7 @@ def build_lab(only: str | None = None, ram_headroom_gb: int | None = None):
         phases = [
             ("Validation",        lambda: run_preflight(ram_headroom_gb=ram_headroom_gb)),
             ("Credentials",       ensure_credentials),
+            ("Golden Images",     lambda: ensure_golden_images(ram_headroom_gb=ram_headroom_gb)),
             ("VM Deployment",     deploy_vms),
             ("Infrastructure",    configure_infrastructure),
             ("Domain Join",       join_domain_phase),
