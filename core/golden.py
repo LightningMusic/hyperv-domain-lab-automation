@@ -121,6 +121,12 @@ def keys_for(names=None) -> list[str]:
     return out
 
 
+def build_order(keys) -> list[str]:
+    """The order to build images in: Windows 11 first.  It is the longest and the one most likely to be
+    unusable (an evaluation ISO that installs already expired), so a bad ISO is found in minutes."""
+    return sorted(keys, key=lambda k: (k != "client", KEYS.index(k)))
+
+
 def golden_dir() -> Path:
     return Path(cl.get_golden_dir())
 
@@ -621,7 +627,7 @@ def ensure_for_lab(names=None, ram_headroom_gb: int | None = None) -> None:
     """With golden images enabled, make sure every image the lab needs exists (building missing ones)."""
     if not enabled():
         return
-    for key in keys_for(names):
+    for key in build_order(keys_for(names)):
         if status(key)["state"] == "missing":
             print(f"\n  Golden image '{key}' is not built yet: building it now (one time).")
             if build_image(key, ram_headroom_gb=ram_headroom_gb) != 0:

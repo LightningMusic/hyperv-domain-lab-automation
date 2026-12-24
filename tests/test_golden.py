@@ -845,6 +845,17 @@ class EnsureForLabTests(unittest.TestCase):
         self.assertEqual(built, ["server-desktop"])
         self.assertEqual(ready.call_count, 3)
 
+    def test_windows_11_is_built_first_so_a_bad_iso_is_found_in_minutes(self):
+        self.assertEqual(g.build_order(["server-core", "server-desktop", "client"]), ["client", "server-core", "server-desktop"])
+        self.assertEqual(g.build_order(["server-desktop", "server-core"]), ["server-core", "server-desktop"])
+        built = []
+        with m.patch.object(g, "enabled", return_value=True), \
+             m.patch.object(g, "status", return_value={"state": "missing"}), \
+             m.patch.object(g, "build_image", side_effect=lambda k, **kw: built.append(k) or 0), \
+             m.patch.object(g, "require_ready"), quiet():
+            g.ensure_for_lab()
+        self.assertEqual(built, ["client", "server-core", "server-desktop"])
+
     def test_a_failed_image_build_stops_the_lab_build(self):
         with m.patch.object(g, "enabled", return_value=True), \
              m.patch.object(g, "status", return_value={"state": "missing"}), \

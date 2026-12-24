@@ -17,9 +17,11 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | AD forest, DNS (forwarders, reverse zone), DHCP (authorized scope, reservation) | Proven |
 | OUs, users, shares on a data volume, domain join, baseline GPO | Proven |
 | `preflight`, `destroy`, `doctor`, ownership/containment checks | Proven; covered by offline tests |
-| `verify` (compares the running lab with the config) | Written and unit-tested; **not yet run against a live lab** |
-| Per-build generated passwords (nothing secret in the config or git) | Written and unit-tested; **not yet run in a live build** |
-| `start`, `stop`, `snapshot`, `restore` (run the lab day to day) | Written and unit-tested; the read-only parts ran against the host, the Hyper-V actions **have not run live yet** |
+| `verify` (compares the Hyper-V side and the running lab with the config) | Proven live (2026-12-24): 53 of 57 checks passed; the failure was the workstation's expired Windows 11 evaluation, the rest were memory-cap warnings on VMs built before the cap |
+| `start`, `stop`, `snapshot`, `snapshots`, `restore`, `snapshot-delete` | Proven live (2026-12-24), including `restore` of a running VM and a check that a file and an AD OU created after the snapshot were gone afterwards |
+| Golden images (`golden build/verify/status/delete`) | Server Core and Server Desktop images built and verified live; the Windows 11 image could **not** be built: the supplied Windows 11 ISO installs already expired (see below). Not yet used by a full lab `build` |
+| `validate` (config file checks) | Done; the shipped config validates clean and every rule has a test |
+| Per-build generated passwords (nothing secret in the config or git) | Written and unit-tested; **not yet run in a fresh live build** (the pre-existing lab predates them) |
 | Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
 | Security baseline (CIS/Microsoft GPOs, audit policy, SMB hardening) | Planned |
 
@@ -129,11 +131,18 @@ stores only what it changes.
 
 ```powershell
 # in ACME_Automation_Steps.json:  "golden_images": { "enabled": true }
-python main.py golden build           # once: server-core, server-desktop, client (about an hour in all)
-python main.py golden verify          # boots a throwaway VM from each image and checks it
+python main.py golden build           # once: server-core, server-desktop, client (about 7 min each for the Server images)
+python main.py golden verify          # boots a throwaway VM from each image and checks it (80-94 s for a Server image)
 python main.py build                  # now: minutes. (Without the images built first, build makes them.)
 python main.py destroy ; python main.py build     # a fresh lab for the next class, fast
 ```
+
+Measured on a real host: a Server image installs and captures in 7 minutes, and a VM made from it is up
+with its own name and password in 80-94 seconds. The `client` (Windows 11) image is built first by a full
+`build`, so an evaluation ISO that installs already expired is caught in the first minutes, before any lab
+VM exists. A full lab build on top of the images has not been run yet; `enabled` ships as `false`.
+An interrupted image build resumes when you run the same command again (the work VM's throwaway password
+is kept in `.secrets/` until the image is captured).
 
 * Off by default; with it off nothing changes. The work VMs have reserved names, carry the ownership tag and
   have **no network at all**; the throwaway password used to build an image exists only in memory.
@@ -190,8 +199,11 @@ python -m unittest discover -s tests -t . -v
 ```
 
 The tests are **offline** (no Hyper-V, no VMs): containment and ownership rules, teardown planning,
-preflight checks, the unattend XML, credential fallback, DHCP/DN logic, and the `verify` evaluators
-against canned guest output (with a mutation test for each kind of drift). Every `.ps1` in `scripts/` is
+preflight checks, the config validator (one mutation per rule), the unattend XML, credential fallback,
+DHCP/DN logic, the golden-image build/resume/verify flows against a fake Hyper-V, the installer start-up
+retry, the start/stop/snapshot/restore planning, and the `verify` evaluators against canned guest output
+(with a mutation test for each kind of drift). Several of them pin down bugs that only a live run could find
+(see Project-Overview.txt). Every `.ps1` in `scripts/` is
 syntax-checked with PowerShell's own parser, must carry a header saying where it runs, may not embed a
 password, and the read-only probes may not contain a state-changing cmdlet; the script loader fails loudly
 on a missing or misspelled placeholder. GitHub Actions runs lint and
@@ -230,7 +242,10 @@ install_media/             put the evaluation ISOs here (gitignored)
 ## Known limitations
 
 * A lab built before generated passwords existed (old built-in password) is refused by preflight; `destroy`
-  and rebuild it.
+  and rebuild it. (A lab built before the memory cap existed gets a `verify` warning; a rebuild fixes it.)
+* A fresh evaluation Windows is in its ~10-day out-of-box grace period until it can reach the internet to
+  activate; golden-image work VMs are offline by design, and `verify` reports a lab VM in that state as a
+  warning, not a failure.
 * The built-in Administrator is not renamed, and drive mappings and wallpaper are not applied: the tool
   signs in as that account, and real drive maps need Group Policy Preferences.
 * The GPO is a small baseline (account policy, logon banner, inactivity timeout), not a full CIS / Microsoft

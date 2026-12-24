@@ -140,7 +140,7 @@ GOLDEN_USAGE = ("usage:  python main.py golden status\n"
 def cmd_golden(opts):
     from core import golden
     action = opts.name or "status"
-    keys = [opts.target] if opts.target else golden.keys_for()
+    keys = [opts.target] if opts.target else golden.build_order(golden.keys_for())
     try:
         if action == "status":
             print("\n💿 Golden images\n")
@@ -246,6 +246,33 @@ def build_parser():
     return parser
 
 
+# Failures a person can act on.  They are reported in a few plain lines (the full detail is in the log)
+# instead of a Python traceback; anything else is a bug and still shows its traceback.
+EXPECTED_FAILURES = (RuntimeError, TimeoutError, FileNotFoundError, ValueError)
+
+
+def explain_failure(error: BaseException, command: str, limit: int = 12) -> str:
+    """What to show a person when `command` fails with an expected error.  Pure."""
+    lines = [ln.rstrip() for ln in str(error).strip().splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not ln.startswith("CMD:")]               # the PowerShell source is noise here
+    shown = lines[:limit] + (["..."] if len(lines) > limit else [])
+    text = "\n".join(f"  ! {ln}" if i == 0 else f"    {ln}" for i, ln in enumerate(shown)) or f"  ! {type(error).__name__}"
+    hint = "  A failed build can simply be run again: it picks up where it stopped.\n" if command in ("build", "rebuild") else ""
+    return f"\n{text}\n\n{hint}  Details: logs/deployment.log\n"
+
+
+def run_command(opts) -> int:
+    """Run one command; return its exit code.  Expected failures print a short explanation."""
+    try:
+        return DISPATCH[opts.command](opts) or 0
+    except lifecycle.LifecycleError as e:
+        print(f"\n  ! {e}\n")
+        return 1
+    except EXPECTED_FAILURES as e:
+        print(explain_failure(e, opts.command))
+        return 1
+
+
 def main():
     require_admin()
     os.chdir(PROJECT_ROOT)
@@ -255,12 +282,7 @@ def main():
 
     # One-shot mode
     if args.command:
-        try:
-            rc = DISPATCH[args.command](args)
-        except lifecycle.LifecycleError as e:
-            print(f"\n  ! {e}\n")
-            rc = 1
-        sys.exit(rc or 0)
+        sys.exit(run_command(args))
 
     # Interactive mode
     print("\n🧠 ACME Lab Interactive Mode")

@@ -237,6 +237,62 @@ class PreflightIntegrationTests(unittest.TestCase):
         self.assertEqual(names[0], "Configuration")
 
 
+class FriendlyFailureTests(unittest.TestCase):
+    """A failed command explains itself in plain lines; only real bugs show a traceback."""
+
+    def run_failing(self, error, command="build"):
+        import main
+        opts = main.build_parser().parse_args([command])
+        out = io.StringIO()
+        with m.patch.dict(main.DISPATCH, {command: m.Mock(side_effect=error)}), contextlib.redirect_stdout(out):
+            rc = main.run_command(opts)
+        return rc, out.getvalue()
+
+    def test_a_preflight_failure_is_a_message_not_a_traceback(self):
+        from core.preflight import PreflightError
+        rc, out = self.run_failing(PreflightError("Preflight failed; nothing was changed. Fix the FAIL items above and retry."))
+        self.assertEqual(rc, 1)
+        self.assertIn("! Preflight failed", out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("run again", out)                       # a build can be resumed
+        self.assertIn("logs/deployment.log", out)
+
+    def test_the_powershell_source_is_not_dumped_on_the_user(self):
+        err = RuntimeError("PowerShell failed (exit 1).\nCMD: New-VM -Name secret-looking-thing ...\nERR: The VM name is invalid.")
+        rc, out = self.run_failing(err, "golden")
+        self.assertEqual(rc, 1)
+        self.assertIn("The VM name is invalid.", out)
+        self.assertNotIn("New-VM", out)
+        self.assertNotIn("run again", out, "the resume hint is for builds")
+
+    def test_long_messages_are_cut(self):
+        rc, out = self.run_failing(RuntimeError("\n".join(f"line {i}" for i in range(40))))
+        self.assertIn("line 0", out)
+        self.assertNotIn("line 39", out)
+        self.assertIn("...", out)
+
+    def test_a_timeout_a_missing_file_and_a_bad_value_are_expected_failures(self):
+        for e in (TimeoutError("did not come back"), FileNotFoundError("ISO not found: x.iso"), ValueError("bad config")):
+            rc, out = self.run_failing(e)
+            self.assertEqual(rc, 1, e)
+            self.assertIn(str(e), out)
+
+    def test_a_real_bug_is_not_hidden(self):
+        with self.assertRaises(ZeroDivisionError):
+            self.run_failing(ZeroDivisionError("bug"))
+
+    def test_lifecycle_errors_and_success_codes_still_work(self):
+        from core import lifecycle
+        rc, out = self.run_failing(lifecycle.LifecycleError("give the snapshot a name"), "snapshot")
+        self.assertEqual(rc, 1)
+        self.assertIn("give the snapshot a name", out)
+        import main
+        with m.patch.dict(main.DISPATCH, {"validate": m.Mock(return_value=None)}):
+            self.assertEqual(main.run_command(main.build_parser().parse_args(["validate"])), 0)
+        with m.patch.dict(main.DISPATCH, {"validate": m.Mock(return_value=3)}):
+            self.assertEqual(main.run_command(main.build_parser().parse_args(["validate"])), 3)
+
+
 class CliTests(unittest.TestCase):
     def test_validate_exit_codes(self):
         import main

@@ -96,10 +96,17 @@ read-only in golden/. Every lab VM is then a differencing disk on the matching i
 in a few minutes with its own name and password and stores only what it changes.
 
 ```
-python main.py golden build      once (about an hour for all three)
+python main.py golden build      once (about 7 minutes each for the two Server images)
 python main.py golden verify     boot a throwaway VM from each image and check it
 python main.py golden status
 ```
+
+Proven live (2026-12-24): the Server Core and Server Desktop images build in about 7 minutes each, and a
+throwaway VM made from either comes up (own name, own administrator password, licensed) in 80-94 seconds,
+against 8+ minutes for an install. The Windows 11 image could not be built: the supplied ISO installs with
+its evaluation already expired, and the build refuses to capture such an image, which is the point of
+building it first. Not yet run: a full lab `build` on top of golden images (it needs the existing lab
+destroyed), so `golden_images.enabled` ships as false.
 
 ## Lessons from running it (all fixed; each has a test)
 
@@ -113,6 +120,15 @@ python main.py golden status
   Readiness now asks the directory.
 * New-VM leaves a VM's Dynamic Memory maximum at 1 TB. It is now capped at the configured size, and
   `verify` checks the isolation claims (NICs, uplink, media, memory) on the Hyper-V side as well.
+* Getting Setup to start was luck: the "press any key" window is short, and on a loaded host the key presses
+  missed it (the VM sat on "The boot loader failed" for 20 minutes); a run of Space presses then cancelled
+  the Boot Manager menu's auto-select. Enter is pressed instead, and the tool checks that Setup is writing
+  to the disk and power-cycles the OS-less VM to try again.
+* An evaluation Windows that has not reached the internet is in a ~10-day "out-of-box grace" period
+  (license status 2), which is fine; the expired state is 5. Telling them apart is what lets an offline
+  image build accept a good Server image and refuse a time-expired Windows 11 one.
+* A newer build number is not proof of a valid evaluation: the supplied Windows 11 ISO (build 26300.9457)
+  installs with its license already expired (status 5, grace 0, at first boot).
 
 ---
 
@@ -158,7 +174,7 @@ yet:
   and a disaster-recovery exercise.
 * Security baseline: CIS / Microsoft baseline GPOs, audit policy, SMB hardening, AD hygiene.
 * Smaller labs: lower RAM use (a "small" profile), and several independent labs per host so every
-  student can have their own. (Golden images, the other half of "faster, smaller", are built.)
+  student can have their own. (Golden images, the other half of "faster, smaller", are built; see above.)
 
 ---
 
