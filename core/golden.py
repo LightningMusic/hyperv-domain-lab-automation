@@ -251,18 +251,21 @@ def require_ready(key: str) -> Path:
 
 # ── Building ─────────────────────────────────────────────────────────────────
 
-def plan_build(facts: dict, key: str, force: bool, iso_ok: bool, free_disk_gb: float, leftover_files: bool = False) -> list[str]:
-    """Reasons a build of image `key` cannot start.  Pure."""
+def plan_build(facts: dict, key: str, force: bool, iso_ok: bool, free_disk_gb: float, leftover_files: bool = False,
+               resumable: bool = False) -> list[str]:
+    """Reasons a build of image `key` cannot start.  Pure.  `resumable`: an interrupted build left a VM
+    of ours AND the saved state needed to carry on with it."""
     problems = []
-    if not iso_ok:
+    if not iso_ok and not resumable:
         problems.append(f"install media for '{key}' is missing (see install_media/README.md)")
     work = vm_name(key)
     present = {v["Name"]: v for v in facts.get("vms", [])}
     if work in present:
         if not present[work].get("Owned"):
             problems.append(f"a VM named {work} exists and is NOT owned by this lab; it will not be touched")
-        elif not force:
-            problems.append(f"a leftover build VM {work} exists (an earlier build was interrupted); add --force to remove it and start over")
+        elif not force and not resumable:
+            problems.append(f"a leftover build VM {work} exists (an earlier build was interrupted and its saved state is gone); "
+                            "add --force to remove it and start over")
     elif any(r.get("Name") == work for r in facts.get("registered", [])):
         problems.append(f"a broken VM record named {work} is registered; run 'python main.py doctor'")
     elif leftover_files and not force:
@@ -324,11 +327,56 @@ def _license_after_boot(name: str, tries: int = 6, delay: int = 20, sleep=None) 
     sleep = sleep or time.sleep
     lic = hv.license_state(name)
     for _ in range(tries - 1):
-        if lic["ok"]:
+        if usable_license(lic):
             break
         sleep(delay)
         lic = hv.license_state(name)
     return lic
+
+
+def usable_license(lic: dict) -> bool:
+    """Activated (status 1) or in the out-of-box grace period (status 2, time left).  An image work VM is
+    OFFLINE, so a fresh evaluation is always in grace; only an expired one (status 5 ...) is a defect."""
+    return bool(lic.get("ok") or lic.get("in_grace"))
+
+
+# ── An interrupted build can be resumed ──────────────────────────────────────
+# The work VM's administrator password exists only for this build.  It is kept in .secrets/ (the folder the
+# lab's own passwords use: gitignored, restricted to this Windows account) for as long as the work VM
+# exists, so a build that is interrupted (Ctrl-C, a crash, a reboot) can carry on instead of repeating a
+# 15-40 minute install; it is deleted the moment the image is captured.
+
+def _work_state_path(key: str) -> Path:
+    return credentials.store_path().parent / f"{cl.get_lab_id()}-golden-{key}.json"
+
+
+def _read_work_state(key: str) -> dict | None:
+    try:
+        data = json.loads(_work_state_path(key).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or not data.get("password") or data.get("stage") not in ("created", "sysprep"):
+        return None
+    from utils.powershell_runner import register_secret
+    register_secret(data["password"])
+    return data
+
+
+def _write_work_state(key: str, data: dict) -> None:
+    p = _work_state_path(key)
+    ownership.assert_inside_project(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    credentials._restrict_to_current_user(p.parent)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _clear_work_state(key: str) -> None:
+    try:
+        _work_state_path(key).unlink()
+    except FileNotFoundError:
+        pass
 
 
 def _make_writable(path: Path) -> None:
@@ -345,11 +393,13 @@ def _remove_work_vm(name: str) -> None:
     teardown._remove_vm(name)                            # ownership-checked; deletes its disks under LabVMs only
 
 
-def _clear_leftovers(name: str, lab_root: str) -> None:
+def _clear_leftovers(name: str, lab_root: str, key: str | None = None) -> None:
     from core import hyperv_manager as hv
     rec = hv.vm_record(name)
     if rec:
         _remove_work_vm(name)
+    if key:
+        _clear_work_state(key)
     leftover = Path(lab_root) / name
     if leftover.exists():
         ownership.assert_inside_project(leftover)
@@ -376,9 +426,13 @@ def build_image(key: str, force: bool = False, dry_run: bool = False, ram_headro
     free_gb = shutil.disk_usage(cl.PROJECT_ROOT).free / 1024 ** 3
     work = vm_name(key)
     leftover = (Path(hv.LAB_ROOT) / work).exists()
-    problems = plan_build(facts, key, force, os.path.isfile(iso), free_gb, leftover_files=leftover)
+    saved = _read_work_state(key)
+    existing = next((v for v in facts.get("vms", []) if v["Name"] == work), None)
+    resume = bool(saved and existing and existing.get("Owned") and not force)
+    problems = plan_build(facts, key, force, os.path.isfile(iso), free_gb, leftover_files=leftover, resumable=resume)
     headroom = cl.get_preflight_config()["ram_headroom_gb"] if ram_headroom_gb is None else ram_headroom_gb
-    ram = check_ram_need(facts, ram_gb(key), headroom, what=f"the '{key}' build VM")
+    already_running = bool(existing and existing.get("State") == "Running")
+    ram = check_ram_need(facts, 0 if already_running else ram_gb(key), headroom, what=f"the '{key}' build VM")
     if ram.status == "FAIL":
         problems.append(ram.detail)
     if st["state"] != "missing":                          # --force over an existing image
@@ -392,32 +446,48 @@ def build_image(key: str, force: bool = False, dry_run: bool = False, ram_headro
 
     print(f"\n  Golden image '{key}': {TITLES[key]}")
     print(f"  Build VM {work} (offline, {ram_gb(key)} GB RAM, {disk_gb(key)} GB disk); about {_MINUTES_TO_INSTALL[key]} minutes.")
+    if resume:
+        print(f"  Resuming the interrupted build (stage: {saved['stage']}).")
     if dry_run:
         print("  Dry run: nothing was created.\n")
         return 0
 
     started = time.time()
-    password = credentials.generate_password()           # throwaway: never stored, never reused
+    stage = saved["stage"] if resume else "created"
+    password = saved["password"] if resume else credentials.generate_password()      # throwaway: this build only
+    os_info = saved.get("os_info", "") if resume else ""
     hv.create_lab_directory()
-    if force:
-        _clear_leftovers(work, hv.LAB_ROOT)
+    if not resume:
+        if force:
+            _clear_leftovers(work, hv.LAB_ROOT, key)
+        _write_work_state(key, {"password": password, "stage": "created"})
     try:
         with credentials.session_override({"admin_password": password}):
-            hv.create_vm_from(_work_vm(key, work), password=password)
-            hv.start_vm(work, first_boot=True)
-            hv.wait_for_install(work, timeout_minutes=_MINUTES_TO_INSTALL[key] * 3)
-            os_info = hv.exec_in_vm(work, render("probes/os_info"), return_output=True, timeout=90).strip().splitlines()[-1]
-            lic = _license_after_boot(work)
-            if not lic["ok"]:
-                raise GoldenError(f"Windows in the new image is not in good standing (license status {lic['status']}, "
-                                  f"{lic['name']}): the install ISO is expired. Download a current evaluation ISO "
-                                  "(see install_media/README.md) and build again.")
-            print(f"  Installed: {os_info}; capturing it (Sysprep)...")
-            _sysprep(work)
+            if not resume:
+                hv.create_vm_from(_work_vm(key, work), password=password)
+                hv.start_vm(work, first_boot=True)
+            if stage == "sysprep":
+                # Sysprep already ran: never start the VM again (that would spend the generalization).
+                print("  Sysprep was already started; waiting for the VM to power off.")
+                if not wait_until_off(work, 25):
+                    raise GoldenError(f"{work} is still running after Sysprep: {_sysprep_log(work)}")
+            else:
+                if resume and _vm_state(work) == "Off":
+                    hv.start_vm(work, first_boot=True)
+                hv.wait_for_install(work, timeout_minutes=_MINUTES_TO_INSTALL[key] * 3)
+                os_info = hv.exec_in_vm(work, render("probes/os_info"), return_output=True, timeout=90).strip().splitlines()[-1]
+                lic = _license_after_boot(work)
+                if not usable_license(lic):
+                    raise GoldenError(f"Windows in the new image is not in good standing (license status {lic['status']}, "
+                                      f"{lic['name']}): the install ISO is expired. Download a current evaluation ISO "
+                                      "(see install_media/README.md) and build again.")
+                print(f"  Installed: {os_info}; capturing it (Sysprep)...")
+                _write_work_state(key, {"password": password, "stage": "sysprep", "os_info": os_info})
+                _sysprep(work)
         _capture(key, work, os_info)
     except Exception:
-        print(f"\n  ! The build of '{key}' did not finish. The build VM {work} was left in place to inspect; "
-              f"'python main.py golden build {key} --force' removes it and starts over.\n")
+        print(f"\n  ! The build of '{key}' did not finish. The build VM {work} was left in place; run the same command "
+              f"again to resume it, or add --force to remove it and start over.\n")
         raise
     mins = int((time.time() - started) // 60)
     print(f"  Golden image '{key}' ready in {mins} min: {vhd_path(key)}\n")
@@ -444,6 +514,7 @@ def _capture(key: str, work: str, os_info: str) -> None:
     _write_meta(key, {**signature(key), "key": key, "os": os_info.replace("|", " "),
                       "built": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                       "generalized": True})
+    _clear_work_state(key)                               # the throwaway password has done its job
 
 
 # ── Checking an image ────────────────────────────────────────────────────────
@@ -492,7 +563,8 @@ def verify_image(key: str, ram_headroom_gb: int | None = None, facts: dict | Non
             hv.wait_for_install(test, timeout_minutes=30)
             results.append(("first boot finished unattended; computer name and administrator password applied", True, ""))
             lic = _license_after_boot(test)
-            results.append(("Windows license in good standing", lic["ok"], f"status {lic['status']}, {lic['name']}"))
+            results.append(("Windows license usable (activated, or in its out-of-box grace period while offline)",
+                            usable_license(lic), f"status {lic['status']}, {lic['name']}"))
             info = run_ps_json(render("host/vhd_info", path=str(Path(hv.LAB_ROOT) / test / f"{test}.vhdx")), timeout=60) or {}
             on_image = bool(info.get("Parent")) and _same_path(info["Parent"], parent)
             results.append(("disk is a differencing disk on the golden image", info.get("Type") == "Differencing" and on_image,

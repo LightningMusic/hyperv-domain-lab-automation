@@ -780,17 +780,21 @@ def wait_for_all_installs(timeout_minutes: int = 120, names=None):
 #  duplicated here.)
 
 def parse_license(output: str) -> dict:
-    """'1|259200|Windows(R), ServerStandardEval edition' -> {status, grace_minutes, name, ok}.
-    LicenseStatus 1 = licensed (an evaluation inside its period reports 1); anything else
-    (5 = notification mode) means Windows will nag and, for evaluations, shut itself down hourly."""
+    """'1|259200|Windows(R), ServerStandardEval edition' -> {status, grace_minutes, name, ok, in_grace}.
+    LicenseStatus 1 = licensed (an evaluation that has activated, inside its period).
+    2 = out-of-box grace: a fresh evaluation that has not reached the internet to activate yet (about
+    10 days to do so); fine, and normal for an offline VM, so `in_grace` is True while time remains.
+    Anything else (5 = notification mode) means Windows will nag and, for evaluations, shut itself
+    down about hourly: that is an expired image."""
     line = (output or "").strip().splitlines()[-1] if (output or "").strip() else ""
     status, _, rest = line.partition("|")
     grace, _, name = rest.partition("|")
     try:
         status_i, grace_i = int(status), int(grace or 0)
     except ValueError:
-        return {"status": None, "grace_minutes": None, "name": line, "ok": False}
-    return {"status": status_i, "grace_minutes": grace_i, "name": name.strip(), "ok": status_i == 1}
+        return {"status": None, "grace_minutes": None, "name": line, "ok": False, "in_grace": False}
+    return {"status": status_i, "grace_minutes": grace_i, "name": name.strip(), "ok": status_i == 1,
+            "in_grace": status_i == 2 and grace_i > 0}
 
 
 def license_state(vm_name: str) -> dict:
@@ -806,7 +810,7 @@ def license_problems(vm_names=None) -> list:
         except Exception as e:
             problems.append(f"{vm}: could not read license state ({str(e).strip().splitlines()[-1][:120]})")
             continue
-        if not s["ok"]:
+        if not (s["ok"] or s.get("in_grace")):          # out-of-box grace = not activated yet, not expired
             problems.append(f"{vm}: Windows license is NOT in good standing (status {s['status']}, {s['name']}). "
                             f"An expired evaluation shuts the VM down about every hour. "
                             f"Use a current evaluation ISO for this OS (see install_media/README.md).")

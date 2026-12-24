@@ -442,6 +442,11 @@ def _license_results(vm_names) -> list:
             out.append(Result("licenses", vm, "FAIL", f"could not read: {(str(e).strip().splitlines() or [''])[-1][:120]}"))
             continue
         days = (s["grace_minutes"] or 0) // 1440
+        if not s["ok"] and s.get("in_grace"):
+            out.append(Result("licenses", f"{vm} Windows license", "WARN",
+                              f"not activated yet: {days} day(s) of grace left; an evaluation activates itself once "
+                              "it can reach the internet through the router"))
+            continue
         out.append(_check("licenses", f"{vm} Windows license", s["ok"],
                           f"{s['name']}, {days} day(s) left" if days else s["name"],
                           f"NOT in good standing (status {s['status']}); an expired evaluation shuts the VM down hourly"))

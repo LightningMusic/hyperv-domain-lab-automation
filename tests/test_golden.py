@@ -218,6 +218,41 @@ class LicenseRetryTests(unittest.TestCase):
         self.assertFalse(r["ok"])
 
 
+class GracePeriodTests(unittest.TestCase):
+    """Windows Server evaluation: status 1 = activated, 2 = out-of-box grace (not activated YET), 5 = expired."""
+
+    def test_parse_license_distinguishes_the_three_states(self):
+        activated = hv.parse_license("1|208357|Windows(R), ServerStandardEval edition")
+        grace = hv.parse_license("2|14400|Windows(R), ServerStandardEval edition")
+        expired = hv.parse_license("5|0|Windows(R), EnterpriseEval edition")
+        self.assertEqual((activated["ok"], activated["in_grace"]), (True, False))
+        self.assertEqual((grace["ok"], grace["in_grace"]), (False, True))
+        self.assertEqual((expired["ok"], expired["in_grace"]), (False, False))
+        self.assertFalse(hv.parse_license("2|0|x")["in_grace"], "grace with no time left is not grace")
+        self.assertFalse(hv.parse_license("garbage")["in_grace"])
+
+    def test_usable_license(self):
+        self.assertTrue(g.usable_license(hv.parse_license("1|1|x")))
+        self.assertTrue(g.usable_license(hv.parse_license("2|14400|x")))
+        self.assertFalse(g.usable_license(hv.parse_license("5|0|x")))
+
+    def test_the_post_build_license_check_does_not_flag_a_vm_that_has_not_activated_yet(self):
+        with m.patch.object(hv, "license_state", return_value=hv.parse_license("2|14400|Windows(R), ServerStandardEval edition")):
+            self.assertEqual(hv.license_problems(["AcmeRtr01"]), [])
+        with m.patch.object(hv, "license_state", return_value=hv.parse_license("5|0|Windows(R), EnterpriseEval edition")):
+            self.assertEqual(len(hv.license_problems(["AcmeWks1001"])), 1)
+
+    def test_verify_warns_about_grace_and_fails_on_expiry(self):
+        from core import verify as v
+        with m.patch.object(hv, "license_state", return_value=hv.parse_license("2|14400|Windows(R), ServerStandardEval edition")):
+            (grace,) = v._license_results(["AcmePDC01"])
+        self.assertEqual(grace.status, "WARN")
+        self.assertIn("10 day", grace.detail)
+        with m.patch.object(hv, "license_state", return_value=hv.parse_license("5|0|Windows(R), EnterpriseEval edition")):
+            (expired,) = v._license_results(["AcmeWks1001"])
+        self.assertEqual(expired.status, "FAIL")
+
+
 class SessionOverrideTests(unittest.TestCase):
     def test_override_beats_stored_and_literal_passwords_and_leaves_nothing_behind(self):
         with m.patch.object(cl, "get_environment", return_value={"admin_password": "LiteralPw-1234"}):
@@ -389,11 +424,19 @@ class SysprepTests(unittest.TestCase):
 class FakeHost:
     """Stands in for Hyper-V and the guest during build_image / verify_image."""
 
-    def __init__(self, license_ok=True):
+    def __init__(self, license_ok=True, in_grace=False, vm_state="Running"):
         self.calls = []
         self.license_ok = license_ok
+        self.in_grace = in_grace
+        self.vm_state = vm_state
+        self.state_dir = None
+
+    def state_file(self, key="server-core"):
+        return Path(self.state_dir) / f"golden-{key}.json"
 
     def patches(self, tmp):
+        self.state_dir = Path(tmp) / "secrets"
+        self.state_dir.mkdir()
         golden = Path(tmp) / "golden"
         lab = Path(tmp) / "LabVMs"
         golden.mkdir()
@@ -408,8 +451,12 @@ class FakeHost:
             self.calls.append("create_vm_from")
             (lab / vm["name"]).mkdir(parents=True, exist_ok=True)
             (lab / vm["name"] / f"{vm['name']}.vhdx").write_bytes(b"VHDX")
-        lic = {"ok": self.license_ok, "status": 1 if self.license_ok else 5, "name": "Windows Server Eval"}
+        lic = {"ok": self.license_ok, "in_grace": self.in_grace,
+               "status": 1 if self.license_ok else (2 if self.in_grace else 5), "name": "Windows Server Eval"}
         return [
+            m.patch.object(g, "_work_state_path", side_effect=lambda key: self.state_file(key)),
+            m.patch.object(g.credentials, "_restrict_to_current_user"),
+            m.patch.object(g, "_vm_state", side_effect=lambda name: self.vm_state),
             m.patch.object(g, "golden_dir", return_value=golden),
             m.patch.object(g, "_profile", return_value=(str(iso), "server", 1)),
             m.patch.object(g, "signature", return_value=WANT),
@@ -487,6 +534,13 @@ class BuildImageTests(unittest.TestCase):
         self.assertEqual(produced, [])
         self.assertNotIn("sysprep", host.calls)
 
+    def test_an_offline_evaluation_in_its_grace_period_is_fine(self):
+        # live: the work VM is offline so it never activates; status 2 (out-of-box grace, ~10 days) is normal.
+        # The first live build wrongly rejected it as "expired".
+        rc, err, host, produced, meta, _ = self.run_build(host=FakeHost(license_ok=False, in_grace=True))
+        self.assertEqual((rc, err), (0, None))
+        self.assertIn("server-core.vhdx", produced)
+
     def test_dry_run_creates_nothing(self):
         rc, err, host, produced, meta, _ = self.run_build(dry_run=True)
         self.assertEqual(rc, 0)
@@ -528,6 +582,148 @@ class BuildImageTests(unittest.TestCase):
     def test_unknown_image(self):
         with self.assertRaises(g.GoldenError):
             g.build_image("nonsense")
+
+
+class ResumeTests(unittest.TestCase):
+    """An interrupted image build carries on instead of repeating a 15-40 minute install."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.host = FakeHost()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        for p in self.host.patches(self.tmp.name):
+            stack.enter_context(p)
+        self.lab = Path(self.tmp.name) / "LabVMs"
+        self.work = g.vm_name("server-core")
+
+    def build(self, facts=None, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = g.build_image("server-core", facts=facts or {"vms": [], "registered": []}, **kw)
+        return rc, out.getvalue()
+
+    def leftover_vm(self, state="Running", owned=True):
+        return {"vms": [{"Name": self.work, "State": state, "Owned": owned}], "registered": []}
+
+    def interrupt_after_create(self):
+        with m.patch.object(hv, "wait_for_install", side_effect=TimeoutError("host went to sleep")):
+            with self.assertRaises(TimeoutError), contextlib.redirect_stdout(io.StringIO()):
+                g.build_image("server-core", facts={"vms": [], "registered": []})
+
+    def state(self):
+        return json.loads(self.host.state_file().read_text())
+
+    def test_the_password_and_stage_are_saved_while_the_work_vm_exists(self):
+        self.interrupt_after_create()
+        saved = self.state()
+        self.assertEqual(saved["stage"], "created")
+        self.assertGreaterEqual(len(saved["password"]), 12)
+        g.credentials._restrict_to_current_user.assert_called()          # only this Windows account may read it
+
+    def test_resume_after_an_interruption_does_not_reinstall(self):
+        self.interrupt_after_create()
+        self.host.calls.clear()
+        rc, out = self.build(facts=self.leftover_vm("Running"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Resuming", out)
+        self.assertNotIn("create_vm_from", self.host.calls)
+        self.assertNotIn("start_vm", self.host.calls, "it is already running: leave it alone")
+        self.assertEqual([c for c in self.host.calls if c in ("wait_for_install", "sysprep", "remove_vm_keep_disks")],
+                         ["wait_for_install", "sysprep", "remove_vm_keep_disks"])
+        self.assertTrue((Path(self.tmp.name) / "golden" / "server-core.vhdx").exists())
+
+    def test_resume_reuses_the_saved_password_for_the_work_vm(self):
+        self.interrupt_after_create()
+        saved = self.state()["password"]
+        seen = {}
+        with m.patch.object(hv, "wait_for_install", side_effect=lambda *a, **k: seen.update(pw=credentials.overridden("admin_password"))):
+            self.build(facts=self.leftover_vm("Running"))
+        self.assertEqual(seen["pw"], saved)
+
+    def test_a_stopped_work_vm_is_started_again_on_resume(self):
+        self.interrupt_after_create()
+        self.host.calls.clear()
+        self.host.vm_state = "Off"
+        self.build(facts=self.leftover_vm("Off"))
+        self.assertIn("start_vm", self.host.calls)
+
+    def test_the_saved_password_is_deleted_once_the_image_is_captured(self):
+        self.interrupt_after_create()
+        self.build(facts=self.leftover_vm("Running"))
+        self.assertFalse(self.host.state_file().exists())
+        for f in (Path(self.tmp.name) / "golden").iterdir():
+            self.assertNotIn(b"password", f.read_bytes().lower() if f.suffix == ".json" else b"")
+
+    def test_after_sysprep_started_the_vm_is_never_started_again(self):
+        # starting a generalized VM would run its first-boot setup and spend the generalization
+        (self.lab / self.work).mkdir(parents=True)
+        (self.lab / self.work / f"{self.work}.vhdx").write_bytes(b"VHDX")
+        self.host.state_file().write_text(json.dumps({"password": "Throwaway-Pw-1234", "stage": "sysprep",
+                                                      "os_info": "Windows Server 2022|10.0.20348"}))
+        self.host.vm_state = "Off"
+        with m.patch.object(g, "wait_until_off", return_value=True):
+            rc, out = self.build(facts=self.leftover_vm("Off"))
+        self.assertEqual(rc, 0)
+        for forbidden in ("create_vm_from", "start_vm", "wait_for_install", "sysprep"):
+            self.assertNotIn(forbidden, self.host.calls)
+        self.assertEqual(g.read_meta("server-core")["os"], "Windows Server 2022 10.0.20348")
+        self.assertFalse(self.host.state_file().exists())
+
+    def test_the_stage_moves_to_sysprep_before_sysprep_runs(self):
+        self.interrupt_after_create()
+        stages = []
+        with m.patch.object(g, "_sysprep", side_effect=lambda name: stages.append(self.state()["stage"])):
+            self.build(facts=self.leftover_vm("Running"))
+        self.assertEqual(stages, ["sysprep"])
+
+    def test_a_leftover_vm_without_saved_state_needs_force(self):
+        rc, out = self.build(facts=self.leftover_vm("Running"))
+        self.assertEqual(rc, 1)
+        self.assertIn("--force", out)
+        self.assertEqual(self.host.calls, [])
+
+    def test_a_vm_that_is_not_ours_is_never_resumed(self):
+        self.host.state_file().write_text(json.dumps({"password": "x" * 20, "stage": "created"}))
+        rc, out = self.build(facts=self.leftover_vm("Running", owned=False), force=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("NOT owned", out)
+        self.assertEqual(self.host.calls, [])
+
+    def test_force_discards_the_saved_state_and_starts_over(self):
+        self.interrupt_after_create()
+        old = self.state()["password"]
+        self.host.calls.clear()
+        seen = {}
+        original = hv.create_vm_from
+        with m.patch.object(hv, "vm_record", return_value={"Name": self.work, "State": "Running", "Owned": True}), \
+             m.patch.object(g, "_remove_work_vm") as removed, \
+             m.patch.object(hv, "create_vm_from", side_effect=lambda vm, **kw: (seen.update(kw), original(vm, **kw))):
+            rc, _ = self.build(facts=self.leftover_vm("Running"), force=True)
+        self.assertEqual(rc, 0)
+        removed.assert_called_once_with(self.work)
+        self.assertIn("create_vm_from", self.host.calls)
+        self.assertNotEqual(seen["password"], old, "a fresh throwaway password, not the abandoned build's")
+
+    def test_a_saved_password_for_a_vm_that_no_longer_exists_is_not_used(self):
+        self.host.state_file().write_text(json.dumps({"password": "Old-Throwaway-123", "stage": "created"}))
+        rc, _ = self.build()                                              # the host has no such VM
+        self.assertEqual(rc, 0)
+        self.assertIn("create_vm_from", self.host.calls)
+
+    def test_unreadable_or_odd_state_is_ignored(self):
+        p = self.host.state_file()
+        for text in ("not json", "[]", json.dumps({"stage": "created"}), json.dumps({"password": "x", "stage": "weird"})):
+            p.write_text(text)
+            self.assertIsNone(g._read_work_state("server-core"), text)
+        p.unlink()
+        self.assertIsNone(g._read_work_state("server-core"))
+
+    def test_plan_build_allows_a_resumable_leftover_and_a_missing_iso(self):
+        f = {"vms": [{"Name": self.work, "State": "Running", "Owned": True}], "registered": []}
+        self.assertEqual(g.plan_build(f, "server-core", False, False, 100.0, resumable=True), [])
+        self.assertTrue(g.plan_build(f, "server-core", False, True, 100.0, resumable=False))
 
 
 class VerifyImageTests(unittest.TestCase):
