@@ -30,6 +30,7 @@ from domain.user_manager      import create_users_and_groups
 from domain.dns_records       import configure_dns_records
 from domain.dhcp_reservations import configure_dhcp_reservations
 from infrastructure.gpo_manager  import configure_gpo
+from infrastructure.security_baseline import configure_security_baseline
 from infrastructure.domain_join  import join_workstations_to_domain
 from infrastructure.shares       import setup_shares
 from core.dns_manager            import configure_dns
@@ -116,6 +117,10 @@ def apply_policies():
     configure_gpo()
 
 
+def apply_security_baseline():
+    configure_security_baseline()            # no-op unless security_baseline.enabled
+
+
 def validate_environment_post():
     verify_environment_post()
     # The baseline GPO is created AFTER the domain join, so pull it down now.
@@ -174,6 +179,7 @@ def build_lab(only: str | None = None, ram_headroom_gb: int | None = None):
             ("Infrastructure",    configure_infrastructure),
             ("Domain Join",       join_domain_phase),
             ("Group Policy",      apply_policies),
+            ("Security Baseline", apply_security_baseline),
             ("Post Validation",   validate_environment_post),
         ]
 

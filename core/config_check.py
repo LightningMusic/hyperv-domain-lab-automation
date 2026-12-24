@@ -296,6 +296,25 @@ def validate(cfg: dict) -> list[Issue]:
             elif reserve < 2:
                 warn(f"{where}.ram_headroom_gb", f"{reserve} GB left for the host is very little; the host itself will start paging")
 
+    # ── Security baseline ────────────────────────────────────────────────────
+    sbl = cfg.get("security_baseline") or {}
+    if not isinstance(sbl, dict):
+        err("security_baseline", "must be an object: {\"enabled\": true, \"skip\": []}")
+        sbl = {}
+    if "enabled" in sbl and not isinstance(sbl["enabled"], bool):
+        err("security_baseline.enabled", "must be true or false")
+    skip = sbl.get("skip") or []
+    if not isinstance(skip, list):
+        err("security_baseline.skip", "must be a list of setting ids, e.g. [\"smb-signing\"]")
+        skip = []
+    from infrastructure import security_baseline
+    known = security_baseline.ids()
+    for j, sid in enumerate(skip):
+        if sid not in known:
+            err(f"security_baseline.skip[{j}]", f"'{sid}' is not a baseline setting (see 'python main.py baseline'; ids: {', '.join(known)})")
+    if sbl.get("enabled") and skip and not [s for s in known if s not in skip]:
+        warn("security_baseline.skip", "every setting is skipped, so the baseline does nothing; set enabled to false instead")
+
     # ── Golden images ────────────────────────────────────────────────────────
     gi = cfg.get("golden_images") or {}
     if gi and not isinstance(gi.get("enabled", False), bool):

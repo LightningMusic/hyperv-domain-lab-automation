@@ -43,11 +43,11 @@ def configure_lockout_policy(cfg):
                f'-LockoutObservationWindow (New-TimeSpan -Minutes {int(rst)})')
 
 def rename_accounts(cfg):
-    # Deliberately not done here: this tool signs in to the DC as the built-in
-    # Administrator, so renaming it mid-build would lock the automation out of its own lab.
-    # It belongs with the security baseline, where the tool can follow the new name.
+    # Deliberately not done: this tool signs in to the DC as the built-in Administrator, so renaming
+    # it would lock the automation out of its own lab until the tool can follow the new name.  The
+    # security baseline (infrastructure/security_baseline.py) leaves it out for the same reason.
     if cfg.get("rename_accounts"):
-        print("[GPO] Built-in account renames skipped (deferred to the security baseline step)")
+        print("[GPO] Built-in account renames skipped (the tool signs in as the built-in Administrator)")
 
 def configure_logon(cfg):
     l=cfg.get("interactive_logon",{}); title=l.get("banner_title",""); msg=l.get("banner_message",""); hide=1 if l.get("hide_last_user",True) else 0
@@ -78,8 +78,8 @@ Set-GPRegistryValue -Name $g -Key $k -ValueName WallpaperStyle -Type String -Val
 """)
 
 def configure_drive_mappings(cfg):
-    # Real drive mappings are Group Policy Preferences (XML in SYSVOL), which the security/
-    # baseline step builds properly; a 'New-PSDrive' on the DC maps nothing for anyone else.
+    # Real drive mappings are Group Policy Preferences (XML in SYSVOL), which this tool does not
+    # build yet; a 'New-PSDrive' on the DC maps nothing for anyone else.
     if cfg.get("drive_mappings"):
         print("[GPO] Drive mappings deferred (need Group Policy Preferences; not set from the DC)")
 

@@ -8,6 +8,9 @@ Usage: python main.py [command] [name] [image] [--dry-run] [--yes] [--force] [--
   preflight   read-only audit of the host; changes nothing
   profiles    what each resource profile (standard, small ...) needs, and which fit the free RAM now
   resize      give an existing, STOPPED lab the memory sizes of a profile (memory only; nothing is rebuilt)
+  baseline [apply]
+              list what the security baseline (hardening GPOs + audit policy) sets and why;
+              `baseline apply` puts it on a lab that is built and running
   build       stand the lab up (runs preflight first); --only router builds just
               the switch + router VM + NAT as a smoke test
   status      show this lab's VMs (only objects this tool owns)
@@ -83,6 +86,22 @@ def cmd_resize(opts):
     print("\n↕  Resize lab memory\n")
     from core import profiles
     return profiles.resize_lab(dry_run=opts.dry_run)
+
+
+BASELINE_USAGE = ("usage:  python main.py baseline          list what the security baseline sets, and why (read-only)\n"
+                  "        python main.py baseline apply    put it on a lab that is built and running")
+
+
+def cmd_baseline(opts):
+    from infrastructure import security_baseline
+    action = opts.name or "show"
+    if action == "show":
+        print("\n🛡  Security baseline (read-only)")
+        return security_baseline.show()
+    if action == "apply":
+        print("\n🛡  Apply the security baseline\n")
+        return security_baseline.apply_to_lab()
+    raise lifecycle.LifecycleError(f"unknown baseline action '{action}'\n" + BASELINE_USAGE)
 
 
 def cmd_verify(opts):
@@ -228,6 +247,7 @@ DISPATCH = {
     "preflight": cmd_preflight,
     "profiles":  cmd_profiles,
     "resize":    cmd_resize,
+    "baseline":  cmd_baseline,
     "build":     cmd_build,
     "verify":    cmd_verify,
     "credentials": cmd_credentials,
@@ -249,7 +269,7 @@ DISPATCH = {
 def build_parser():
     parser = argparse.ArgumentParser(prog="main.py", description="ACME Hyper-V Lab Automation Tool")
     parser.add_argument("command", nargs="?", choices=DISPATCH.keys())
-    parser.add_argument("name", nargs="?", help="snapshot name (snapshot, restore, snapshot-delete) or golden action (status, build, verify, delete)")
+    parser.add_argument("name", nargs="?", help="snapshot name (snapshot, restore, snapshot-delete), golden action (status, build, verify, delete) or baseline action (show, apply)")
     parser.add_argument("target", nargs="?", help="golden: the image (server-core, server-desktop, client)")
     parser.add_argument("--dry-run", action="store_true", help="show what would happen; change nothing")
     parser.add_argument("--yes", action="store_true", help="skip confirmation prompts")

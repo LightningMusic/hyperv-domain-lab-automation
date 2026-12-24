@@ -333,6 +333,14 @@ def get_gpo_config():
     return load_config().get("gpo", {})
 
 
+def get_security_baseline_config() -> dict:
+    """security_baseline: {enabled, skip}.  Off unless the config turns it on (see infrastructure/security_baseline.py)."""
+    cfg = {"enabled": False, "skip": []}
+    cfg.update({k: v for k, v in load_config().get("security_baseline", {}).items() if not k.startswith("_")})
+    cfg["skip"] = list(cfg["skip"] or [])
+    return cfg
+
+
 # ----------------------------------------------------------- DOMAIN JOIN ----
 
 def get_domain_join():

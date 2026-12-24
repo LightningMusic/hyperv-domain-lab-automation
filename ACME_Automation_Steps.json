@@ -130,9 +130,6 @@
       "account_lockout":  { "threshold": 10, "duration_minutes": 40, "reset_minutes": 30 },
       "kerberos":         { "service_ticket_minutes": 540, "user_ticket_hours": 12 }
     },
-    "audit_policy": [
-      "AuditDirectoryServiceAccess", "AuditObjectAccess", "AuditLogonEvents"
-    ],
     "interactive_logon": {
       "hide_last_user": true,
       "banner_title":   "Warning: Unauthorized Use is Prohibited",
@@ -146,6 +143,12 @@
     "drive_mappings": [
       { "drive_letter": "I", "path": "\\\\AcmePDC01\\PUB" }
     ]
+  },
+
+  "security_baseline": {
+    "enabled": true,
+    "skip":    [],
+    "_note":   "Hardening Group Policy (SMB signing, NTLMv2, firewall, logging, LDAP signing ...) plus advanced audit policy, applied after the base GPO. See what it sets and why with: python main.py baseline. To leave a setting out for an exercise (e.g. SMB signing, to demonstrate relaying) put its id in skip, e.g. [\"smb-signing\"]; 'audit-policy' skips the whole audit set. Put it on a lab that is already built and running with: python main.py baseline apply."
   },
 
   "domain_join": {

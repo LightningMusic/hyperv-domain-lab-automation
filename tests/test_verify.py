@@ -58,10 +58,29 @@ def good_workstation():
         "tcp443=True", f"first_hop={EXP.gateway}", "resolves=True", "gpo_applied=True"])
 
 
+def good_dc_baseline():
+    lines = []
+    for gp in EXP.baseline["gpos"]:
+        lines.append(f"bgpo|{gp['name']}|True|True")
+        lines += [f"bval|{gp['name']}|{k}|{val}|{d}" for k, val, _t, d in gp["rows"]]
+    return "\n".join(lines)
+
+
+def audit_label(a):
+    return " and ".join(n for n, on in (("Success", a.success), ("Failure", a.failure)) if on) or "No Auditing"
+
+
+def good_effective(rows, audit):
+    return "\n".join([f"beff|{k}|{val}|{d}" for k, val, _t, d in rows] + [f"baudit|{a.guid}|{audit_label(a)}" for a in audit])
+
+
 GOOD = {
     "router": (good_router, v.eval_router), "dc_core": (good_dc_core, v.eval_dc_core),
     "dc_directory": (good_directory, v.eval_dc_directory), "dc_services": (good_services, v.eval_dc_services),
     "workstation": (good_workstation, v.eval_workstation),
+    "dc_baseline": (good_dc_baseline, v.eval_dc_baseline),
+    "dc_effective": (lambda: good_effective(EXP.baseline["dc_rows"], EXP.baseline["dc_audit"]), v.eval_dc_effective),
+    "ws_effective": (lambda: good_effective(EXP.baseline["ws_rows"], EXP.baseline["ws_audit"]), v.eval_ws_effective),
 }
 
 

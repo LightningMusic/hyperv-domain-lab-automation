@@ -38,6 +38,8 @@ Domain `ad.acme.edu` (NetBIOS ACME), subnet 192.168.4.0/24.
 * File services: Users$, PUB and APPS shares on a separate data disk, plus a home folder.
 * Group Policy: one baseline GPO linked to the domain (logon banner, hide last user, inactivity
   timeout) and the domain password and lockout policy.
+* Security baseline: two hardening GPOs (every domain computer; the domain controllers) and an
+  advanced audit policy; see "The security baseline" below.
 
 Everything above comes from ACME_Automation_Steps.json; changing the config changes the lab.
 
@@ -60,7 +62,9 @@ Everything above comes from ACME_Automation_Steps.json; changing the config chan
                     users, the data volume and shares.
 6. Domain join    - the workstation takes a DHCP lease, joins, restarts, and is moved to its OU.
 7. Group Policy   - creates and links the baseline GPO.
-8. Final checks   - forces a policy update and checks every VM's Windows license.
+8. Security       - the hardening GPOs and the audit policy (skipped if "security_baseline" is off).
+   baseline
+9. Final checks   - forces a policy update and checks every VM's Windows license.
 
 Guests are managed over PowerShell Direct (VMBus), so the lab needs no guest networking to be
 controlled. Reboots are driven from the host, which waits for the guest's boot time to change.
@@ -88,6 +92,30 @@ python main.py destroy           end of term: removes only what this tool create
 `start`, `stop`, `snapshot`, `snapshots`, `restore`, `snapshot-delete` and `verify` have been run
 against a real lab (2026-12-24), and that run fixed several things that no offline test could see
 (see "Lessons from running it" below).
+
+## The security baseline
+
+After the base GPO the build adds "<NETBIOS> Security Baseline - Computers" (linked to the domain
+root) and "... - Domain Controllers" (linked to the Domain Controllers OU), plus an advanced audit
+policy on each domain computer. Every value is a registry-backed policy set with Set-GPRegistryValue,
+the mechanism already proven live for the logon banner; the audit policy is set with auditpol by
+subcategory GUID (a GPO can only carry audit policy as a file in SYSVOL, which is easy to get subtly
+wrong). Highlights: SMB1 off, SMB signing required, NTLMv2 only, no LM hashes, no WDigest passwords in
+memory, LLMNR off, firewall on with logging, LDAP signing and Zerologon enforcement on the DCs,
+PowerShell script-block logging, process command lines in the event log, a 192 MB Security log.
+
+```
+python main.py baseline          every setting, with the reason a student should know it (read-only)
+python main.py baseline apply    put it on a lab that is built and running
+python main.py verify            checks the GPOs, their links and values, what is IN EFFECT on each VM,
+                                 and the audit policy
+```
+
+The whole thing is one table in infrastructure/security_baseline.py, so what is applied, what verify
+expects and what the README lists cannot drift apart (a test checks the README). A setting that does
+not suit an exercise is turned off by id in "security_baseline": {"skip": [...]}. Left out on purpose:
+renaming the built-in Administrator (this tool signs in as it) and LSA protection (it blocks the
+credential-theft tools a security class wants to show). Status: unit-tested; not yet run on real VMs.
 
 ## Resource profiles: the same lab in less RAM
 
@@ -174,8 +202,9 @@ join, the baseline GPO, a lab client reaching the internet through the router, a
 `verify`, `start`, `stop`, `snapshot`, `restore`, `snapshot-delete` and the clean restart.
 
 Written and unit-tested, not yet run live: generated passwords in a fresh build (the pre-existing lab
-predates them), a full rebuild with the fixes above, and the resource profiles (`--profile small`,
-`resize`).
+predates them), a full rebuild with the fixes above, the resource profiles (`--profile small`,
+`resize`) and the security baseline (`baseline`, `baseline apply`, the build phase and its `verify`
+checks). The first live build of each may find a setting that needs adjusting.
 
 Known issue: an old Windows 11 evaluation ISO can come up already expired, and Windows then powers
 the VM off about every hour. The build checks each VM's license and says so; use a current ISO.
@@ -193,7 +222,8 @@ yet:
   repair and rebuild, to teach why resilient storage matters.
 * Backup and recovery: Windows Server Backup jobs, file-level restore, restore to another volume,
   and a disaster-recovery exercise.
-* Security baseline: CIS / Microsoft baseline GPOs, audit policy, SMB hardening, AD hygiene.
+* More security: the rest of a CIS / Microsoft baseline (the built-in Administrator rename,
+  LAPS, fine-grained password policy), AD hygiene checks. (The first baseline is built; see above.)
 * Several independent labs per host, so every student can have their own. (Golden images and the
   "small" resource profile, the other halves of "faster, smaller", are built; see above.)
 

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 import config_loader as cl
 from domain.dn import domain_dn, ou_dn
+from infrastructure import security_baseline as sb
 from infrastructure.gpo_manager import GPO_NAME
 from infrastructure.shares import _to_local_home_path
 from utils.logger import get_logger
@@ -106,6 +107,7 @@ class Expectations:
     vms: list = field(default_factory=list)        # [{name, role, cpu, ram_gb}] for the router, DC and workstation
     lab_switch: str = ""
     uplink_id: str = ""                            # GUID of the Default Switch the router's Uplink NIC attaches to
+    baseline: dict = field(default_factory=lambda: {"enabled": False})   # the security baseline (infrastructure/security_baseline.py)
 
     @staticmethod
     def from_config() -> "Expectations":
@@ -159,7 +161,17 @@ class Expectations:
                  for v in (cl.get_vm_by_role("router"), cl.get_vm_by_role("domain_controller"), cl.get_vm_by_role("workstation"))
                  if v],
             lab_switch=cl.get_internal_switch(), uplink_id=cl.get_uplink_switch_id().lower(),
+            baseline=_baseline_expectations(),
         )
+
+
+def _baseline_expectations() -> dict:
+    """What the security baseline should have left behind, from the same plan that built it."""
+    if not sb.enabled():
+        return {"enabled": False}
+    return {"enabled": True, "gpos": sb.plan(),
+            "dc_rows": sb.effective_rows(True), "ws_rows": sb.effective_rows(False),
+            "dc_audit": sb.audit_rows(True), "ws_audit": sb.audit_rows(False)}
 
 
 # ── Probes (PowerShell run inside a guest; read-only) ───────────────────────────────────
@@ -168,6 +180,19 @@ class Expectations:
 
 def build_probes(exp: Expectations) -> dict:
     """The exact scripts run on each VM, rendered from the expectations."""
+    probes = _core_probes(exp)
+    if exp.baseline["enabled"]:
+        b = exp.baseline
+        probes["dc_baseline"] = render(
+            "probes/dc_baseline", gpos=ps_array(f"{g['name']}|{g['target']}" for g in b["gpos"]),
+            rows=ps_array(f"{g['name']}|{k}|{v}" for g in b["gpos"] for k, v, _t, _d in g["rows"]))
+        for key, rows, audit in (("dc_effective", b["dc_rows"], b["dc_audit"]), ("ws_effective", b["ws_rows"], b["ws_audit"])):
+            probes[key] = render("probes/baseline_effective", rows=ps_array(f"{k}|{v}" for k, v, _t, _d in rows),
+                                 audit=ps_array(a.guid for a in audit))
+    return probes
+
+
+def _core_probes(exp: Expectations) -> dict:
     return {
         "router": render("probes/router"),
         "dc_core": render("probes/dc_core"),
@@ -316,6 +341,53 @@ def eval_dc_services(text: str, exp: Expectations) -> list:
     wrong = [f"{k}='{vals.get(k)}' (want '{v}')" for k, v in exp.gpo_values.items() if vals.get(k) != v]
     out.append(_check(g, "GPO settings match the config", not wrong, f"{len(exp.gpo_values)} settings", "; ".join(wrong)))
     return out
+
+
+def _shown(items: list, limit: int = 6) -> str:
+    return "; ".join(items[:limit]) + (f" (+{len(items) - limit} more)" if len(items) > limit else "")
+
+
+def eval_dc_baseline(text: str, exp: Expectations) -> list:
+    """The baseline GPOs: each exists, is linked and enabled, and holds every value the tool sets."""
+    g = "security baseline"
+    gpos = {r[0]: r[1:] for r in parse_rows(text, "bgpo") if r}
+    vals = {(r[0], r[1], r[2]): "|".join(r[3:]) for r in parse_rows(text, "bval") if len(r) >= 4}
+    out = []
+    for gp in exp.baseline["gpos"]:
+        exists, linked = (gpos.get(gp["name"], []) + ["False", "False"])[:2]
+        out.append(_check(g, f"GPO '{gp['name']}' exists and is linked to {gp['target']}",
+                          _truthy(exists) and _truthy(linked), "exists, linked and enabled",
+                          "missing (run 'python main.py baseline apply')" if not _truthy(exists) else "exists but is not linked and enabled"))
+        wrong = [f"{v}='{vals.get((gp['name'], k, v), 'MISSING')}' (want {d})" for k, v, _t, d in gp["rows"]
+                 if vals.get((gp["name"], k, v), "MISSING") != str(d)]
+        out.append(_check(g, f"GPO '{gp['name']}' holds its settings", not wrong,
+                          f"{len(gp['rows'])} values in {len(gp['settings'])} settings", _shown(wrong)))
+    return out
+
+
+def _eval_effective(text: str, vm: str, rows: list, audit: list) -> list:
+    g = "security baseline"
+    eff = {(r[0], r[1]): "|".join(r[2:]) for r in parse_rows(text, "beff") if len(r) >= 3}
+    wrong = [f"{v}='{eff.get((k, v), 'MISSING')}' (want {d})" for k, v, _t, d in rows if eff.get((k, v), "MISSING") != str(d)]
+    out = [_check(g, f"Baseline values are in effect on {vm}", not wrong, f"{len(rows)} registry values",
+                  _shown(wrong) + " - policy arrives at the next refresh; 'gpupdate /force' on the VM brings it now")]
+    got = {r[0]: "|".join(r[1:]) for r in parse_rows(text, "baudit") if len(r) >= 2}
+    bad = []
+    for a in audit:
+        want = " and ".join(n for n, on in (("Success", a.success), ("Failure", a.failure)) if on) or "No Auditing"
+        if got.get(a.guid, "MISSING") != want:
+            bad.append(f"{a.name}='{got.get(a.guid, 'MISSING')}' (want {want})")
+    if audit:
+        out.append(_check(g, f"Audit policy is set on {vm}", not bad, f"{len(audit)} subcategories", _shown(bad)))
+    return out
+
+
+def eval_dc_effective(text: str, exp: Expectations) -> list:
+    return _eval_effective(text, exp.dc_vm, exp.baseline["dc_rows"], exp.baseline["dc_audit"])
+
+
+def eval_ws_effective(text: str, exp: Expectations) -> list:
+    return _eval_effective(text, exp.ws_vm, exp.baseline["ws_rows"], exp.baseline["ws_audit"])
 
 
 def eval_workstation(text: str, exp: Expectations) -> list:
@@ -488,8 +560,13 @@ def run_verify(exp: Expectations | None = None) -> list:
         results += _run_probe(exp.dc_vm, probes["dc_core"], eval_dc_core, exp, "domain controller")
         results += _run_probe(exp.dc_vm, probes["dc_directory"], eval_dc_directory, exp, "directory")
         results += _run_probe(exp.dc_vm, probes["dc_services"], eval_dc_services, exp, "services")
+        if "dc_baseline" in probes:
+            results += _run_probe(exp.dc_vm, probes["dc_baseline"], eval_dc_baseline, exp, "security baseline")
+            results += _run_probe(exp.dc_vm, probes["dc_effective"], eval_dc_effective, exp, "security baseline")
     if need(exp.ws_vm, "workstation"):
         results += _run_probe(exp.ws_vm, probes["workstation"], eval_workstation, exp, "workstation")
+        if "ws_effective" in probes:
+            results += _run_probe(exp.ws_vm, probes["ws_effective"], eval_ws_effective, exp, "security baseline")
     results += _license_results(list(running))
     return results
 

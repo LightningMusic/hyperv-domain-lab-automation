@@ -23,7 +23,8 @@ virtual switch, never changes the host's network, and only ever touches objects 
 | `validate` (config file checks) | Done; the shipped config validates clean and every rule has a test |
 | Per-build generated passwords (nothing secret in the config or git) | Written and unit-tested; **not yet run in a fresh live build** (the pre-existing lab predates them) |
 | Storage server (`AcmePDC02`: pools/RAID, backup, failure simulation) | Code exists, **not wired into `build`** |
-| Security baseline (CIS/Microsoft GPOs, audit policy, SMB hardening) | Planned |
+| Resource profiles (`profiles`, `resize`, `--profile small`: the lab in about 10 GB of free RAM instead of 18) | Written and unit-tested; **not yet run on real VMs** |
+| Security baseline (hardening GPOs: SMB signing, NTLMv2, firewall, LDAP signing, logging; advanced audit policy; `baseline`, `baseline apply`, checked by `verify`) | Written and unit-tested; **not yet run on real VMs** |
 
 "Proven" means it ran end to end on a Hyper-V host and the result was inspected by hand.
 
@@ -83,10 +84,11 @@ A failed build can simply be re-run: every step is idempotent and picks up where
 |---|---|
 | `validate` | Reads the config file only (no host needed) and reports mistakes: addresses outside the subnet, gateway/DNS that do not match the router/DC, duplicate names or IPs, OUs listed before their parent, users in OUs that do not exist, a workstation that is not defined... Exit 1 on any error; `preflight` and `build` run it first |
 | `preflight` | Read-only host audit: config consistent, Hyper-V running, ISOs present, disk, RAM, VM specs meet OS minimums, no name/switch collisions, lab subnet free on the host |
-| `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, GPO, final checks |
+| `build` | Runs preflight, then: VMs, networking and NAT, AD, DNS, DHCP, OUs and users, shares, domain join, GPO, security baseline, final checks |
 | `build --only router` | Smoke test of just the network core: private switch + router VM + NAT |
 | `verify` | Read-only. On the Hyper-V side: hardware matches the config, **every NIC is on the private lab switch (only the router also has the uplink)**, no install media left mounted, memory capped. Inside the running VMs: services, AD, DNS, DHCP, shares, GPO, domain join, internet through the router, license. Exits 1 on any failure. Never starts a VM |
 | `credentials` | Prints the generated lab passwords (the only command that ever shows them) |
+| `baseline [apply]` | `baseline` lists what the security baseline sets and why (read-only, no host needed); `baseline apply` puts it on a lab that is built and running. The build applies it automatically; `verify` checks it |
 | `profiles` | Read-only. What each resource profile needs (`standard`, `small`...), which of them fit the free RAM right now, and whether the lab that is built has the size the active profile asks for |
 | `resize [--profile NAME]` | Gives a **stopped** lab the memory sizes of a profile: memory only, nothing is rebuilt or deleted (`--dry-run` previews) |
 | `start [--no-wait]` | Starts the lab in dependency order (router, domain controller, workstation) and waits for each guest's role to be up; refuses if free RAM is short (and says which profile would fit) |
@@ -156,6 +158,59 @@ python main.py start --profile small     # or set "resource_profile": "small" in
   Not yet run on real VMs: the 2 GB domain controller is exactly the documented minimum for a Server with a
   desktop (the router's 1 GB is above Server Core's), so expect it to be tight with many users. Everything
   that decides what fits, and what `resize` would do, is unit-tested.
+
+### The security baseline (hardening as Group Policy)
+
+After the base policy, the build adds two GPOs and an audit policy, all listed in one table in the code
+([`infrastructure/security_baseline.py`](infrastructure/security_baseline.py)) so that what is applied,
+what `verify` expects and this page cannot drift apart:
+
+* **`ACME Security Baseline - Computers`**, linked to the domain root (every domain computer), and
+  **`ACME Security Baseline - Domain Controllers`**, linked to the Domain Controllers OU. Every value is
+  a registry-backed policy set with `Set-GPRegistryValue`, the mechanism that already delivers the logon banner.
+* **Advanced audit policy**, set on each domain computer by subcategory GUID with `auditpol` (a GPO can
+  carry audit policy only as a file in SYSVOL, which is easy to get subtly wrong; the setting is read back
+  by `verify`). The domain-controller-only subcategories go to the DC only.
+
+```powershell
+python main.py baseline            # list every setting and why it is there (read-only, no host needed)
+python main.py baseline apply      # put it on a lab that is already built and running
+python main.py verify              # checks the GPOs, their links, their values, what is IN EFFECT on the VMs, and the audit policy
+```
+
+| Id | What it does |
+|---|---|
+| `smb1-off` | SMB version 1 off, server and client |
+| `smb-signing` | SMB signing required, server and client |
+| `smb-no-guest` | SMB clients refuse insecure guest logons |
+| `llmnr-mdns-off` | LLMNR and mDNS name lookups off |
+| `firewall-on` | Windows Firewall on in every profile, inbound blocked by default |
+| `firewall-logging` | Dropped packets are logged (16 MB) |
+| `rdp-nla` | Remote Desktop needs NLA and high encryption |
+| `ntlmv2-only` | NTLMv2 only (LAN Manager level 5) |
+| `no-lm-hash` | LM password hashes are never stored |
+| `wdigest-off` | No plain-text passwords in memory via WDigest |
+| `anonymous-restricted` | Anonymous users cannot list accounts and shares |
+| `secure-channel` | The domain secure channel must be signed or sealed, strong key |
+| `ldap-signing` | Domain controllers require LDAP signing (DC GPO) |
+| `zerologon-enforced` | Zerologon (CVE-2020-1472) protection enforced (DC GPO) |
+| `autorun-off` | AutoRun off for every kind of drive |
+| `uac-admin-consent` | Administrators confirm elevation on the secure desktop |
+| `ps-script-block-logging` | PowerShell script blocks are logged |
+| `process-command-line` | Process-creation events include the command line |
+| `security-log-size` | The Security event log holds 192 MB |
+| `audit-subcategories` | Audit subcategory settings override the legacy category settings |
+| `audit-policy` | The whole advanced-audit set (credential validation, logon, account management, process creation ...) |
+
+* **Turn a setting off for an exercise** (SMB signing off, to demonstrate relaying) by listing its id in
+  `"security_baseline": {"skip": [...]}`; `validate` rejects an id that does not exist, and `verify` then does
+  not expect it. A setting that cannot be applied stops the build and names the id to skip.
+  Skipping applies at build/`baseline apply`; it does not remove a value an earlier run already put on a lab.
+* **Deliberately left out:** renaming the built-in Administrator (this tool signs in as it), LSA protection
+  (it blocks the credential-theft tools a security class wants to demonstrate), and anything that closes a
+  port a lab role needs. The router is not domain-joined and gets none of this.
+* Written and unit-tested; **not yet run on real VMs**, so the first live build may find settings that need
+  adjusting (that is what `skip` is for). `"security_baseline": {"enabled": false}` turns the phase off.
 
 ### Golden images (rebuild in minutes, not an hour)
 
